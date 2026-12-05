@@ -44,6 +44,17 @@ have advisories:
 Because the pins are exact, a normal update can't move them, so the override replaces them only for
 `@prisma/config`.
 
+**Docker.** `pnpm-lock.yaml` records the overrides, and `pnpm install --frozen-lockfile` refuses to run when the
+configured overrides don't match (`ERR_PNPM_LOCKFILE_CONFIG_MISMATCH`). That is why the `dockerfile` copies
+`backend/pnpm-workspace.yaml` next to `package.json` and the lockfile before installing. Keep the overrides in
+`pnpm-workspace.yaml`: pnpm 11 no longer reads the `pnpm` field in `package.json`. CI checks out the whole
+repository, so a missing copy shows up only in the Coolify image build. Run the Docker build (see below) after
+changing any pnpm setting. When you remove the overrides, keep the `COPY` line, because it does no harm.
+
+```bash
+docker build -f dockerfile -t cinetra-check .
+```
+
 **Exposure.** Low. Both packages run only while the Prisma CLI loads `prisma.config.ts` (generate, migrate). They
 never receive request data. The override is defense in depth, and it clears the alerts.
 

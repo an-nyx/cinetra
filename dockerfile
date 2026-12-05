@@ -23,6 +23,9 @@ WORKDIR /backend
 
 COPY backend/package.json .
 COPY backend/pnpm-lock.yaml .
+# pnpm-workspace.yaml holds the security `overrides` recorded in the lockfile; without it
+# `pnpm install --frozen-lockfile` fails with ERR_PNPM_LOCKFILE_CONFIG_MISMATCH.
+COPY backend/pnpm-workspace.yaml .
 
 RUN --mount=type=cache,id=pnpm,target=/pnpm/store pnpm install --frozen-lockfile
 
