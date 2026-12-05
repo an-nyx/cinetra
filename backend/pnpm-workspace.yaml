@@ -3,3 +3,11 @@ allowBuilds:
   '@prisma/engines': true
   bcrypt: true
   prisma: true
+
+# Security overrides: prisma 6.19.x pins these exactly to vulnerable versions
+# (effect GHSA-7589-6fvf-x4pw / GHSA-38f7-945m-qr2g, deepmerge-ts GHSA-ggr8-5vv4-36mx).
+# Only used by @prisma/config to load prisma.config.ts. Drop once prisma ships fixed pins.
+# Removal conditions and checks: docs/dependency-security.md
+overrides:
+  '@prisma/config>effect': ^3.22.1
+  '@prisma/config>deepmerge-ts': ^8.0.0

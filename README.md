@@ -62,6 +62,8 @@ The current implementation and remaining work are tracked in [the improvement pl
 
 New-episode push notifications (Web Push, including iPhone Home Screen apps) are described, with their production configuration, in [docs/push-notifications.md](docs/push-notifications.md). They stay off until VAPID keys are set and `NOTIFICATIONS_SCHEDULER=enabled`.
 
+Dependency updates, security advisories and the temporary Prisma dependency overrides are covered in [docs/dependency-security.md](docs/dependency-security.md).
+
 ### Running the Application
 
 To run the application you need to run the following :
