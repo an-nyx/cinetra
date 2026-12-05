@@ -4,17 +4,26 @@ on:
   push:
     branches: [ main ]
 
+  # Pull requests run the tests and the production image check only; the deploy job is skipped.
+  # `pull_request` (never `pull_request_target`) runs the PR's code without repository secrets for
+  # fork PRs and with a read-only GITHUB_TOKEN; the test and image jobs use no secrets at all.
+  pull_request:
+    branches: [ main ]
+
   workflow_dispatch:
 
 concurrency:
-  group: cinetra-production
-  cancel-in-progress: false
+  # Production runs queue and are never cancelled; each PR gets its own group so it can never
+  # block or cancel a production deploy, and newer pushes to a PR replace older runs.
+  group: ${{ github.event_name == 'pull_request' && format('cinetra-pr-{0}', github.event.pull_request.number) || 'cinetra-production' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
 jobs:
-  deploy:
+  test:
+    name: Tests (status safeguards, Web Push, frontend)
     runs-on: ubuntu-latest
     timeout-minutes: 80
     services:
@@ -73,6 +82,68 @@ jobs:
         pnpm test:radarr
         pnpm test:notifications
         pnpm build
+
+  image:
+    name: Production image build and smoke test
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: image-smoke
+          POSTGRES_DB: cinetra_image_smoke
+        ports:
+          - 55440:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+    - uses: actions/checkout@v4
+    - uses: docker/setup-buildx-action@v3
+    # Same dockerfile and build context Coolify uses. Catches Dockerfile, dependency and pnpm
+    # lockfile/config errors (e.g. ERR_PNPM_LOCKFILE_CONFIG_MISMATCH) before anything is deployed.
+    - name: Build the production image exactly as Coolify does
+      uses: docker/build-push-action@v6
+      with:
+        context: .
+        file: dockerfile
+        load: true
+        push: false
+        tags: cinetra:ci
+        cache-from: type=gha,scope=cinetra-image
+        cache-to: type=gha,mode=max,scope=cinetra-image
+    - name: Start the image with its own CMD against a disposable database and smoke test it
+      run: |
+        docker run -d --name cinetra-ci --network host \
+          -e NODE_ENV=production -e PORT=3999 -e JWT_SECRET=ci-image-smoke-only \
+          -e DATABASE_URL=postgresql://postgres:image-smoke@127.0.0.1:55440/cinetra_image_smoke \
+          cinetra:ci
+        for i in $(seq 1 45); do curl -fsS http://127.0.0.1:3999/api/v1/version >/dev/null 2>&1 && break; sleep 2; done
+        set -e
+        curl -fsS http://127.0.0.1:3999/api/v1/version
+        test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3999/)" = 200
+        test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3999/shows)" = 200
+        test "$(curl -s -o /dev/null -w '%{http_code}' -H 'content-type: application/json' -d '{"email":"ci@example.test","password":"x"}' http://127.0.0.1:3999/api/v1/auth/login)" = 401
+        docker exec cinetra-ci node -e "require('bcrypt'); console.log('native modules load')"
+        echo "Image builds, migrates a fresh database, serves the UI and answers the API."
+    - name: Container logs on failure
+      if: failure()
+      run: docker logs cinetra-ci 2>&1 | tail -60 || true
+
+  deploy:
+    name: Deploy to Coolify
+    # Deploys only after the full test suite AND the production image build/smoke test pass.
+    needs: [ test, image ]
+    # Never from pull requests, and only for main (also guards manual runs on other branches).
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+    - uses: actions/checkout@v4
     - name: Deploy while preserving automatic statuses and Web Push
       env:
         CINETRA_URL: https://cinetra.aniskh.com
