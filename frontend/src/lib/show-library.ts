@@ -13,8 +13,41 @@ export const personalStatus = (show: Pick<ShowType, 'status' | 'completed'>): Pe
 export const personalStatusLabels: Record<PersonalStatus, string> = { watching: 'Watching', completed: 'Completed', dropped: 'Dropped', planned: 'Planned', paused: 'Paused', none: 'No status selected' };
 export const personalStatusColors: Partial<Record<PersonalStatus, string>> = { watching: '#557da8', completed: '#5c9775', dropped: '#a75d60' };
 
-export function filterAndSortShows(shows: ShowType[], search: string, filters: LibraryFilters): ShowType[] {
-  return shows.filter(show => {
+const time = (value: string | null | undefined) => { const t = value ? Date.parse(value) : NaN; return Number.isNaN(t) ? 0 : t; };
+/** The user's latest own activity on a show; older servers without it fall back to when the show was added. */
+export const activityTime = (show: Pick<ShowType, 'lastActivityAt' | 'createdAt'>) => time(show.lastActivityAt) || time(show.createdAt);
+
+/**
+ * The latest activity time seen per show, from any source (the library list, tracking reads, confirmed saves, edits).
+ * It only ever moves forward, so a response that started before a newer save can never move a card back.
+ */
+export function createActivityLog() {
+  const latest = new Map<string, number>();
+  const note = (id: string, value: string | null | undefined) => { const t = time(value); if (t > (latest.get(id) ?? 0)) latest.set(id, t); };
+  return {
+    note,
+    observe(shows: readonly Pick<ShowType, 'id' | 'lastActivityAt'>[], tracking: readonly { showId: string; lastActivityAt?: string | null }[] = []) {
+      for (const show of shows) note(show.id, show.lastActivityAt);
+      for (const row of tracking) note(row.showId, row.lastActivityAt);
+    },
+    time: (show: Pick<ShowType, 'id' | 'lastActivityAt' | 'createdAt'>) => Math.max(latest.get(show.id) ?? 0, activityTime(show)),
+  };
+}
+
+/**
+ * Newest activity first; equal times by newest added, then by id, so the order never depends on input order. Keys
+ * are computed once per sort (not per comparison), so re-sorting after every confirmed save stays cheap.
+ */
+const byActivity = (shows: ShowType[], activity: (show: ShowType) => number) => {
+  const keys = new Map(shows.map(show => [show.id, [activity(show), time(show.createdAt)] as const]));
+  return (a: ShowType, b: ShowType) => {
+    const [aActive, aAdded] = keys.get(a.id)!, [bActive, bAdded] = keys.get(b.id)!;
+    return (bActive - aActive) || (bAdded - aAdded) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+  };
+};
+
+export function filterAndSortShows(shows: ShowType[], search: string, filters: LibraryFilters, activity: (show: ShowType) => number = activityTime): ShowType[] {
+  const filtered = shows.filter(show => {
     if (!show.name.toLowerCase().includes(search.toLowerCase())) return false;
     if (filters.favoriteFilter === 'favorite' && !show.favorite) return false;
     if (filters.favoriteFilter === 'notFavorite' && show.favorite) return false;
@@ -23,14 +56,17 @@ export function filterAndSortShows(shows: ShowType[], search: string, filters: L
     if (filters.completeFilter === 'notCompleted' && status === 'completed') return false;
     if (filters.statusFilter && status !== filters.statusFilter) return false;
     return true;
-  }).sort((a, b) => {
+  });
+  const newest = filters.sortBy === 'updatedNewest' || filters.sortBy === 'updatedOldest' ? byActivity(filtered, activity) : null;
+  return filtered.sort((a, b) => {
     switch (filters.sortBy) {
     case 'nameAsc': return a.name.localeCompare(b.name);
     case 'nameDesc': return b.name.localeCompare(a.name);
     case 'dateNewest': return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
     case 'dateOldest': return new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
-    case 'updatedNewest': return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime();
-    case 'updatedOldest': return new Date(a.updatedAt).getTime() - new Date(b.updatedAt).getTime();
+    // "Updated" is the user's own latest activity, never a background row change (updatedAt). Oldest is the exact reverse.
+    case 'updatedNewest': return newest!(a, b);
+    case 'updatedOldest': return newest!(b, a);
     default: return 0;
     }
   });

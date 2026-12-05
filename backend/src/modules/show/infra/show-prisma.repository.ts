@@ -58,7 +58,14 @@ export class ShowPrismaRepository implements ShowRepository {
       // Every edit through this path is the user's own choice. Moving to Completed records when (manualCompletedAt):
       // episodes released before that instant never reopen it. Leaving Completed clears it; edits that keep the
       // status (favorite, saved position, re-pressing Completed) leave both timestamps as they are.
-      const result = await tx.show.update({ where: { id: showId }, data: { ...showData, ...(boundary !== undefined ? { completedMonitorFrom: boundary, manualCompletedAt: boundary } : {}) } });
+      // Personal activity ("Updated" sorting): only a status the user actually changed or a saved position that
+      // actually moved. Favorites, names, posters, TMDB links and re-saving the same values record nothing.
+      const effectiveStatus = (status: string | null, completed: boolean) => status || (completed ? 'completed' : null);
+      const statusChanged = effectiveStatus(nextStatus ?? null, nextCompletedFlag) !== effectiveStatus(current.status, current.completed);
+      const positionChanged = (showData.seasonsWatched !== undefined && showData.seasonsWatched !== current.seasonsWatched)
+        || (showData.episodesWatched !== undefined && showData.episodesWatched !== current.episodesWatched);
+      const activity = statusChanged || positionChanged ? { lastActivityAt: new Date() } : {};
+      const result = await tx.show.update({ where: { id: showId }, data: { ...showData, ...activity, ...(boundary !== undefined ? { completedMonitorFrom: boundary, manualCompletedAt: boundary } : {}) } });
       if (showData.seasonsWatched !== undefined || showData.episodesWatched !== undefined) {
         await tx.episodeWatch.updateMany({ where: { showId }, data: { checkpointBeforeSeason: null, checkpointBeforeEpisode: null, checkpointAfterSeason: null, checkpointAfterEpisode: null } });
       }

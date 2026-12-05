@@ -53,6 +53,7 @@ jobs:
         pnpm test:sonarr
         pnpm test:radarr
         pnpm exec ts-node tests/episode-toggle.integration.test.ts
+        pnpm exec ts-node tests/show-activity.integration.test.ts
         docker exec ${{ job.services.postgres.id }} createdb -U postgres cinetra_episode_toggle_test_20261109
         export DATABASE_URL=postgresql://postgres:status-test@127.0.0.1:55439/cinetra_episode_toggle_test_20261109
         pnpm prisma migrate deploy

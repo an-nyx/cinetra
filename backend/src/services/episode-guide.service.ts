@@ -27,6 +27,13 @@ const catalogCache = new SWRCache<Catalog>({ freshMs: 60 * 60_000, staleMs: 24 *
 // Upcoming per user: fresh for 5 minutes, then served stale (up to 6 hours) while it rebuilds in the background.
 const upcomingCache = new SWRCache<UpcomingResponse>({ freshMs: 5 * 60_000, staleMs: 6 * 60 * 60_000, retryMs: 60_000, maxEntries: 200 });
 
+/**
+ * Record the user's own activity on a show (library "Updated" sorting). Call only inside the transaction that made a
+ * real change, after the row lock: the time is taken once the lock is held, so later saves always record later times.
+ */
+export const recordPersonalActivity = (tx: Pick<typeof prisma, 'show'>, showId: string) =>
+  tx.show.update({ where: { id: showId }, data: { lastActivityAt: new Date() }, select: { id: true } });
+
 /** Preserve a manual completion assertion before the first tracking record can erase its provenance. */
 export async function protectUnrecordedCompletion(tx: Pick<typeof prisma, 'show' | 'episodeWatch' | 'episodeUnwatch'>, show: ShowRow) {
   // A Completed chosen by hand already records its own reliable baseline (manualCompletedAt), which protects it more
@@ -408,14 +415,17 @@ export async function setEpisodeWatched(showId: string, userId: string, season: 
       tx.episodeUnwatch.findUnique({ where: { showId_season_episode: { showId, season, episode } } }),
     ]);
     const covered = positionCovers(show, catalog, season, episode);
+    let changed = false;
     if (watched) {
       if (explicit || (covered && !unwatch)) return;                       // already watched
-      if (unwatch) await tx.episodeUnwatch.delete({ where: { id: unwatch.id } });
-      if (!covered) await tx.episodeWatch.create({ data: { showId, season, episode } });
+      if (unwatch) { await tx.episodeUnwatch.delete({ where: { id: unwatch.id } }); changed = true; }
+      if (!covered) { await tx.episodeWatch.create({ data: { showId, season, episode } }); changed = true; }
     } else {
-      if (explicit) await tx.episodeWatch.delete({ where: { id: explicit.id } });
-      if (covered && !unwatch) await tx.episodeUnwatch.create({ data: { showId, season, episode } });
+      if (explicit) { await tx.episodeWatch.delete({ where: { id: explicit.id } }); changed = true; }
+      if (covered && !unwatch) { await tx.episodeUnwatch.create({ data: { showId, season, episode } }); changed = true; }
     }
+    // Repeating an action that is already in effect records nothing.
+    if (changed) await recordPersonalActivity(tx, showId);
   });
   if (!fast) return getTrackingSummary(showId, userId);
   // The write is committed: a failed read here must never turn the acknowledgement into an error.
@@ -453,8 +463,9 @@ export async function setSeasonWatched(showId: string, userId: string, season: n
     const aired = merged.filter(e => e.season === season && e.number > 0 && isEpisodeReleased(e, at) && !e.watched);
     const restore = aired.filter(e => positionCovers(show, catalog, season, e.number)).map(e => e.number);
     const create = aired.filter(e => !restore.includes(e.number)).map(e => ({ showId, season, episode: e.number }));
-    if (restore.length) await tx.episodeUnwatch.deleteMany({ where: { showId, season, episode: { in: restore } } });
-    if (create.length) await tx.episodeWatch.createMany({ data: create, skipDuplicates: true });
+    const restored = restore.length ? (await tx.episodeUnwatch.deleteMany({ where: { showId, season, episode: { in: restore } } })).count : 0;
+    const created = create.length ? (await tx.episodeWatch.createMany({ data: create, skipDuplicates: true })).count : 0;
+    if (restored || created) await recordPersonalActivity(tx, showId);
   });
   return getTrackingSummary(showId, userId);
 }

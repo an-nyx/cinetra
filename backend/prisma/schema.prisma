@@ -50,6 +50,10 @@ model Show {
   userId          String
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
+  /// The user's own latest activity on this show (added, episodes marked or unmarked, a season marked, a manual
+  /// status or saved-position change). Library "Updated" sorting uses it. Never set by automatic statuses, provider
+  /// refreshes, rematches, favorites or integrations; updatedAt keeps its row-change meaning (status compare-and-set).
+  lastActivityAt  DateTime @default(now())
 
   @@unique([userId, tmdbId])
   @@unique([userId, tvmazeId])

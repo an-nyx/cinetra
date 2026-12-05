@@ -13,6 +13,7 @@ export interface Show {
   userId: string;
   createdAt: Date;
   updatedAt: Date;
+  lastActivityAt: Date;
 }
 
 export interface CreateShowDto {

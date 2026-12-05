@@ -19,7 +19,7 @@ export type Catalog = Omit<EpisodeCatalog, 'episodes'> & {
   /** Where episode release instants came from (see release-rule.model). */
   releaseTiming?: ReleaseTiming;
 };
-export type TrackedShow = { id: string; name: string; posterURL: string | null; status: string | null; completed: boolean; seasonsWatched: number; episodesWatched: number; completedMonitorFrom?: Date | null };
+export type TrackedShow = { id: string; name: string; posterURL: string | null; status: string | null; completed: boolean; seasonsWatched: number; episodesWatched: number; completedMonitorFrom?: Date | null; lastActivityAt?: Date | null };
 export type WatchRecord = { season: number; episode: number; watchedAt: Date };
 /** An episode explicitly marked not watched although the legacy saved position covers it (see EpisodeUnwatch). */
 export type UnwatchRecord = { season: number; episode: number };
@@ -232,6 +232,8 @@ export function buildTrackingSummary(show: TrackedShow, catalog: Catalog | null,
                 : { code: 'no_released_episodes', label: 'Not aired yet', detail: 'No regular episode has aired yet.' };
   return {
     showId: show.id, name: show.name, posterURL: show.posterURL, status: show.status || (show.completed ? 'completed' : null), source: catalog?.source || null,
+    // The user's latest own activity on this show, as committed (library "Updated" sorting).
+    lastActivityAt: show.lastActivityAt ? show.lastActivityAt.toISOString() : null,
     guideAvailable: !!catalog && episodes.length > 0, countDataAvailable: progress.releasedMetadataReliable,
     legacyPosition: hasSavedPosition ? { fullSeasons: show.seasonsWatched, episodesInNextSeason: show.episodesWatched, normalizedSeason: legacy.normalizedSeason, normalizedEpisode: legacy.normalizedEpisode, needsReview: legacy.needsReview } : null,
     watchedCount: watched, explicitWatchedCount: watches.length, legacyInferredCount, releasedCount: released.length, remainingCount: remaining.length,

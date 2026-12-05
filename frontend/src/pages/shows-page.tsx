@@ -2,7 +2,7 @@ import LibraryFloatingActions from "@/components/library-floating-actions";
 import { toast } from "sonner";
 import { T, phrase, useLanguage } from "@/i18n";
 import { useLocation, useNavigate } from "react-router";
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import { ShowService } from "@/services";
 import type { TrackingSummary } from "@/services/show.service";
 import { createConfirmedSummaries, onConfirmedSummary, trackingTick } from "@/lib/tracking-sync";
@@ -28,7 +28,7 @@ import {
 import { Separator } from "@/components/ui/separator";
 import { ShowType } from "@/types/index.ts";
 import { Plus, RefreshCw, Search, SlidersHorizontal } from "lucide-react";
-import { filterAndSortShows, personalStatusLabels, type LibraryFilters, type PersonalStatus } from "@/lib/show-library";
+import { createActivityLog, filterAndSortShows, personalStatusLabels, type LibraryFilters, type PersonalStatus } from "@/lib/show-library";
 
 type ListFiltersType = LibraryFilters;
 const watchingStatusOptions = ['watching', 'completed', 'dropped'] as const;
@@ -89,6 +89,15 @@ export default function ShowsPage() {
     const stopConfirmed = onConfirmedSummary(update => { if (confirmed.current.accept(update)) setTracking(rows => confirmed.current.merge(rows)); });
     return () => { latest = -1; stopConfirmed(); window.removeEventListener('tracking-updated', refresh); };
   }, [shows.length]);
+
+  // "Updated" order: the latest confirmed activity per show from every answer this page sees (library list, tracking
+  // reads, confirmed saves here, in the show dialog or the Watch Room, and edits). It only moves forward, so a card
+  // moves as soon as a save is confirmed, without another request, and an older response cannot move it back.
+  const activity = useRef(createActivityLog());
+  const sortedShows = useMemo(() => {
+    activity.current.observe(shows, tracking);
+    return filterAndSortShows(shows, search, filters, activity.current.time);
+  }, [shows, tracking, search, filters]);
 
   const nextPending = useRef(false);
   const markNext = async (item: TrackingSummary, control?: Element | null) => {
@@ -259,8 +268,6 @@ export default function ShowsPage() {
       <Separator className="mb-2 sm:mb-6" />
 
       {(() => {
-        const sortedShows = filterAndSortShows(shows, search, filters);
-
         if (sortedShows.length === 0) {
           return (
             <div className="cinema-empty flex flex-col items-center justify-center px-4 py-16">
@@ -287,8 +294,10 @@ export default function ShowsPage() {
           );
         }
 
+        // overflow-anchor: none keeps the scroll position when a confirmed save moves a card (Updated sorting);
+        // otherwise the browser's scroll anchoring can follow the moved card all the way to the top.
         return (
-          <div className="grid w-full grid-cols-2 gap-x-2 gap-y-2 sm:gap-x-3 sm:gap-y-5 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
+          <div className="grid w-full grid-cols-2 [overflow-anchor:none] gap-x-2 gap-y-2 sm:gap-x-3 sm:gap-y-5 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
             {sortedShows.map((show) => (
               <Show
                 type="show"

@@ -13,6 +13,8 @@ export interface ShowType {
     userId: string;
     createdAt: string;
     updatedAt: string;
+    /** The user's latest own activity on this show (library "Updated" sorting). Absent from older servers. */
+    lastActivityAt?: string | null;
 }
 
 export interface MovieType {

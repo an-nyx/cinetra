@@ -90,6 +90,8 @@ export interface TrackingSummary {
   lastEpisode: TrackedEpisode | null; nextEpisode: TrackedEpisode | null; upcomingEpisode: TrackedEpisode | null;
   newSeasonToWatch?: { season: number; count: number; episodes: { number: number; name: string; airDate: string }[] } | null;
   newEpisodes: number; recentHistory: { season: number; episode: number; watchedAt: string }[];
+  /** The committed time of the user's latest own activity on this show (library "Updated" sorting). */
+  lastActivityAt?: string | null;
   error?: string | null;
 }
 
