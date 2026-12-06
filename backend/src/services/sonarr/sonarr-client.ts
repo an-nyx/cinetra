@@ -43,7 +43,7 @@ export type SonarrSeason = { seasonNumber: number; monitored?: boolean };
 export type SonarrSeriesResource = {
   id?: number; title?: string; sortTitle?: string; year?: number; tvdbId?: number; tmdbId?: number; imdbId?: string; tvMazeId?: number;
   titleSlug?: string; remotePoster?: string; images?: SonarrImage[]; seasons?: SonarrSeason[]; seriesType?: string; network?: string;
-  path?: string; [key: string]: unknown;
+  path?: string; monitored?: boolean; monitorNewItems?: string; [key: string]: unknown;
 };
 export type SonarrEpisodeResource = {
   id?: number; seriesId?: number; seasonNumber: number; episodeNumber: number; title?: string; airDateUtc?: string | null; hasFile?: boolean; monitored?: boolean;
@@ -93,9 +93,27 @@ export class SonarrClient {
   monitorEpisodes(episodeIds: number[]) {
     return this.call<SonarrEpisodeResource[]>(() => this.http.put('/episode/monitor', { episodeIds: episodeIds.map(positiveId), monitored: true }, { timeout: 30_000 }));
   }
-  /** Series/season flags only; without monitoringOptions Sonarr does not change any episode. */
-  seasonPass(body: { series: Array<{ id: number; monitored?: true; seasons: Array<{ seasonNumber: number; monitored: true }> }> }) {
+  /**
+   * Turns monitoring off for exactly these episode IDs. Only used for an explicit, confirmed "only my selected episodes"
+   * choice, and never for an episode in the request's own selection.
+   */
+  unmonitorEpisodes(episodeIds: number[]) {
+    return this.call<SonarrEpisodeResource[]>(() => this.http.put('/episode/monitor', { episodeIds: episodeIds.map(positiveId), monitored: false }, { timeout: 30_000 }));
+  }
+  /** Series/season flags only; without monitoringOptions Sonarr does not change any episode. The series flag is only ever turned on. */
+  seasonPass(body: { series: Array<{ id: number; monitored?: true; seasons: Array<{ seasonNumber: number; monitored: boolean }> }> }) {
     return this.call<unknown>(() => this.http.post('/seasonpass', body, { timeout: 30_000 }));
+  }
+  /**
+   * Stops Sonarr from monitoring seasons it adds to this series later. The editor body carries only these two fields, so
+   * nothing else changes (no path, profile, type or tags; no episode cascade). Explicit, confirmed choice only.
+   */
+  stopMonitoringNewSeasons(seriesId: number) {
+    return this.call<unknown>(() => this.http.put('/series/editor', { seriesIds: [positiveId(seriesId)], monitorNewItems: 'none' }, { timeout: 30_000 }));
+  }
+  /** Read-only: this series' entries in Sonarr's download queue (one per episode). */
+  queueDetails(seriesId: number) {
+    return this.call<Array<{ episodeId?: number; seriesId?: number; status?: string }>>(() => this.http.get('/queue/details', { params: { seriesId: positiveId(seriesId) } }));
   }
   /** Searches exactly these episode IDs. */
   searchEpisodes(episodeIds: number[]) {

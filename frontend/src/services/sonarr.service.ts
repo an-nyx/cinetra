@@ -2,7 +2,11 @@ import { ApiService } from "./api.service";
 import type { addRequest, episodeRequest, EpisodesView, MonitorOption, MonitorNewItems, SonarrOptions, SonarrStatus } from "@/lib/sonarr";
 
 export type AddResult = { added: true; status: SonarrStatus; options: { monitor: MonitorOption; monitorNewItems: MonitorNewItems; searchForMissingEpisodes: boolean; rootFolder: string; qualityProfile: string } };
-export type RequestResult = { requested: true; monitored: number; alreadyMonitored: number; seasons: number[]; seriesMonitoringEnabled: boolean; searched: number; view: EpisodesView };
+export type RequestResult = {
+  requested: true; monitored: number; alreadyMonitored: number; seasons: number[]; seriesMonitoringEnabled: boolean; searched: number; view: EpisodesView;
+  /** Only after an explicit "only my selected episodes" choice. */
+  unmonitored?: number; seasonsUnflagged?: number[]; newSeasonsStopped?: boolean;
+};
 
 /** Cinetra's backend only: the browser never talks to Sonarr and never sees its credentials. */
 class SonarrServiceClass extends ApiService {

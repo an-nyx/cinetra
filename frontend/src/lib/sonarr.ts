@@ -143,8 +143,18 @@ export type RequestMode = "series" | "seasons" | "episodes";
 export const REQUEST_MODES: RequestMode[] = ["series", "seasons", "episodes"];
 export type EpisodeView = { id: number; seasonNumber: number; episodeNumber: number; title: string | null; airDateUtc: string | null; monitored: boolean; state: EpisodeState };
 export type SeasonView = { seasonNumber: number; monitored: boolean; flag: boolean; episodes: EpisodeView[] };
-export type EpisodesView = { tvdbId: number; seriesMonitored: boolean; sonarrUrl: string; pending: boolean; seasons: SeasonView[]; checkedAt: string };
-export type Selection = { mode: RequestMode; seasons: number[]; episodeIds: number[]; search: boolean };
+export type EpisodesView = {
+  tvdbId: number; seriesMonitored: boolean; sonarrUrl: string; pending: boolean; seasons: SeasonView[]; checkedAt: string;
+  /** Sonarr monitors seasons it adds to this series later. */
+  newSeasonsMonitored?: boolean;
+  /** Episodes of this series in Sonarr's download queue (null = unknown). */
+  queuedEpisodes?: number | null;
+};
+/**
+ * `only` = "Only my selected episodes". Then `stopMissing` / `stopFuture` say what to stop monitoring outside the selection
+ * (two separate choices), and `acknowledged` is the explicit confirmation. Without `only`, other monitoring is kept.
+ */
+export type Selection = { mode: RequestMode; seasons: number[]; episodeIds: number[]; search: boolean; only?: boolean; stopMissing?: boolean; stopFuture?: boolean; acknowledged?: boolean };
 
 export const modeLabels: Record<RequestMode, string> = { series: "Entire series", seasons: "Specific seasons", episodes: "Specific episodes" };
 export const modeDescriptions: Record<RequestMode, string> = {
@@ -192,21 +202,44 @@ export function planSelection(view: EpisodesView, selection: Selection) {
   const enableSeries = !view.seriesMonitored;
   const counts = seasonCounts(selected);
   const searchable = selected.filter(episode => episode.state === "missing").map(episode => episode.id);
+  // Monitoring outside the selection: always reported, because Sonarr's RSS sync downloads it without any request.
+  const outside = all.filter(episode => episode.monitored && !selectedIds.has(episode.id));
+  const otherMissing = outside.filter(episode => episode.state === "missing").map(episode => episode.id);
+  const otherUpcoming = outside.filter(episode => episode.state === "unreleased").map(episode => episode.id);
+  const requested = new Set(wholeSeasons);
+  const futureSeasons = view.seasons.filter(season => season.flag && season.monitored && !requested.has(season.seasonNumber)).map(season => season.seasonNumber);
+  const newSeasonsMonitored = view.newSeasonsMonitored === true;
+  const stopMissing = selection.only === true && selection.stopMissing === true;
+  const stopFuture = selection.only === true && selection.stopFuture === true;
   return {
     selectedIds: [...selectedIds],
     monitorIds: selected.filter(episode => !episode.monitored).map(episode => episode.id),
     seasonNumbers: wholeSeasons.filter(number => view.seasons.some(season => season.seasonNumber === number && season.flag && !season.monitored)),
     enableSeries,
-    alsoActivated: enableSeries ? all.filter(episode => episode.monitored && !selectedIds.has(episode.id)).length : 0,
+    alsoActivated: enableSeries ? outside.length : 0,
     searchable: searchable.length,
     searchIds: selection.search ? searchable : [],
     counts,
+    otherMissing,
+    otherUpcoming,
+    futureSeasons,
+    newSeasonsMonitored,
+    unmonitorIds: [...(stopMissing ? otherMissing : []), ...(stopFuture ? otherUpcoming : [])],
+    unflagSeasons: stopFuture ? futureSeasons : [],
+    stopNewSeasons: stopFuture && newSeasonsMonitored,
   };
 }
 export type SelectionPlan = ReturnType<typeof planSelection>;
 
+/** Something outside the selection is monitored now or will be monitored automatically later. */
+export const hasOtherMonitoring = (plan: SelectionPlan) => plan.otherMissing.length > 0 || plan.otherUpcoming.length > 0 || plan.futureSeasons.length > 0 || plan.newSeasonsMonitored;
+/** "Future episodes" covers other upcoming episodes, season flags and new seasons. */
+export const hasFutureMonitoring = (plan: SelectionPlan) => plan.otherUpcoming.length > 0 || plan.futureSeasons.length > 0 || plan.newSeasonsMonitored;
+/** The confirmed request would stop monitoring something outside the selection. */
+export const stopsOtherMonitoring = (plan: SelectionPlan) => plan.unmonitorIds.length > 0 || plan.unflagSeasons.length > 0 || plan.stopNewSeasons;
+
 /** True when confirming would change nothing in Sonarr. */
-export const planIsEmpty = (plan: SelectionPlan) => !plan.monitorIds.length && !plan.seasonNumbers.length && !plan.enableSeries && !plan.searchIds.length;
+export const planIsEmpty = (plan: SelectionPlan) => !plan.monitorIds.length && !plan.seasonNumbers.length && !plan.enableSeries && !plan.searchIds.length && !stopsOtherMonitoring(plan);
 
 export function selectionProblem(view: EpisodesView | null, selection: Selection, plan: SelectionPlan | null): string | null {
   if (!view) return "Loading episodes…";
@@ -214,9 +247,13 @@ export function selectionProblem(view: EpisodesView | null, selection: Selection
   if (selection.mode === "seasons" && !selection.seasons.length) return "Choose at least one season.";
   if (selection.mode === "episodes" && !selection.episodeIds.length) return "Choose at least one episode.";
   if (!plan || !plan.selectedIds.length) return "The selection has no episodes.";
+  if (selection.only && hasOtherMonitoring(plan) && !selection.stopMissing && !selection.stopFuture) return "Choose what to stop monitoring, or keep other monitoring as it is.";
+  if (stopsOtherMonitoring(plan) && !selection.acknowledged) return "Confirm that Cinetra may stop monitoring episodes you did not select.";
   if (planIsEmpty(plan)) return "Everything selected is already monitored.";
   return null;
 }
+
+const byNumber = (a: number, b: number) => a - b;
 
 export function episodeRequest(view: EpisodesView, selection: Selection, plan: SelectionPlan) {
   return {
@@ -225,7 +262,17 @@ export function episodeRequest(view: EpisodesView, selection: Selection, plan: S
     ...(selection.mode === "seasons" ? { seasons: [...selection.seasons].sort((a, b) => a - b) } : {}),
     ...(selection.mode === "episodes" ? { episodeIds: [...selection.episodeIds] } : {}),
     search: selection.search && plan.searchIds.length > 0,
-    expected: { monitor: plan.monitorIds.length, seasons: plan.seasonNumbers.length, search: selection.search ? plan.searchIds.length : 0, enableSeries: plan.enableSeries },
+    // Sent only for an explicit, confirmed "only my selected episodes" choice; otherwise the server keeps all other monitoring.
+    ...(stopsOtherMonitoring(plan) ? { others: { missing: selection.stopMissing === true, future: selection.stopFuture === true, confirmed: selection.acknowledged === true } } : {}),
+    expected: {
+      monitor: plan.monitorIds.length, seasons: plan.seasonNumbers.length, search: selection.search ? plan.searchIds.length : 0, enableSeries: plan.enableSeries,
+      unmonitor: plan.unmonitorIds.length, unflag: plan.unflagSeasons.length, stopNewSeasons: plan.stopNewSeasons,
+      // The exact IDs shown: the server refuses the request if Sonarr's data now gives different episodes, even at the same counts.
+      exact: {
+        monitorIds: [...plan.monitorIds].sort(byNumber), seasons: [...plan.seasonNumbers].sort(byNumber), searchIds: selection.search ? [...plan.searchIds].sort(byNumber) : [],
+        unmonitorIds: [...plan.unmonitorIds].sort(byNumber), unflagSeasons: [...plan.unflagSeasons].sort(byNumber),
+      },
+    },
   };
 }
 
@@ -270,8 +317,8 @@ export function requestErrorMessage(code: string | undefined, status: number | u
   case "empty_selection": return "The selection has no episodes.";
   case "in_progress": return "Another Sonarr change for this series is in progress. Please wait.";
   case "not_applied": return "Sonarr refused the change. Nothing was changed.";
-  case "uncertain": return "Sonarr did not confirm in time. Some episodes may be monitored: check again before retrying. No search was started.";
-  case "partial": return "The episodes are marked monitored, but Sonarr did not confirm series or season monitoring. No search was started. Try again.";
+  case "uncertain": return "Sonarr did not confirm in time. Part of the change may be applied: check again before retrying. No search was started.";
+  case "partial": return "Sonarr applied only part of the change. No search was started. Review the series and confirm again: only what is left is changed.";
   case "unverified": return "Sonarr did not confirm the new monitoring, so no search was started. Check again in a moment.";
   case "search_failed": return "Monitoring is saved, but the search could not be started. Sonarr will still pick up monitored episodes from its RSS feeds.";
   case "unmatched": return "Cinetra could not verify the matching Sonarr series, so nothing was changed.";

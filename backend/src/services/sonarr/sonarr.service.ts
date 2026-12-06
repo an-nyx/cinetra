@@ -232,10 +232,26 @@ export function createSonarrService(deps: SonarrDeps) {
     return cleanEpisodes(episodes, seriesId);
   };
 
-  function episodesView(series: SonarrSeriesResource, episodes: ReturnType<typeof cleanEpisodes>, tvdbId: number, client: SonarrClient) {
+  /**
+   * How many of this series' episodes are in Sonarr's download queue. Best effort and read-only: null when Sonarr cannot
+   * say, which never blocks a request. Shown because changing monitoring does not cancel queued downloads.
+   */
+  const queuedEpisodes = async (client: SonarrClient, seriesId: number): Promise<number | null> => {
+    try {
+      const queue = await client.queueDetails(seriesId);
+      if (!Array.isArray(queue)) return null;
+      return new Set(queue.filter(item => item && (item.seriesId === undefined || item.seriesId === seriesId)).map((item, index) => Number.isInteger(item.episodeId) && (item.episodeId as number) > 0 ? item.episodeId : `entry-${index}`)).size;
+    } catch { return null; }
+  };
+
+  function episodesView(series: SonarrSeriesResource, episodes: ReturnType<typeof cleanEpisodes>, tvdbId: number, client: SonarrClient, queued: number | null) {
     return {
       tvdbId,
       seriesMonitored: series.monitored === true,
+      /** Sonarr monitors seasons it adds later ("all") or not ("none"). */
+      newSeasonsMonitored: series.monitorNewItems === 'all',
+      /** Episodes of this series in Sonarr's download queue (null = unknown). Monitoring changes never cancel them. */
+      queuedEpisodes: queued,
       sonarrUrl: seriesLink(client.baseUrl, series),
       // Sonarr fills in episodes shortly after a series is added: the dialog waits while this is true.
       pending: episodes.length === 0,
@@ -249,17 +265,22 @@ export function createSonarrService(deps: SonarrDeps) {
     const client = await requireClient(userId);
     const show = await owned(showId, userId);
     const { match, series, seriesId } = await existingSeries(client, show);
-    let list;
-    try { list = await readEpisodes(client, seriesId); }
+    let list, queued;
+    try { [list, queued] = await Promise.all([readEpisodes(client, seriesId), queuedEpisodes(client, seriesId)]); }
     catch (error) { if (error instanceof SonarrError) throw unavailable(error); throw error; }
-    return episodesView(series, list, match.tvdbId, client);
+    return episodesView(series, list, match.tvdbId, client, queued);
   }
 
   /**
-   * Monitor exactly the confirmed selection, and optionally search its released, missing episodes. Order matters:
-   * 1. turn on the selected episodes' flags (only those IDs), 2. turn on the requested seasons' flags and series monitoring
-   * if needed (no episode cascade), 3. re-read Sonarr and verify, 4. only then search the selected missing episodes.
-   * Nothing is ever unmonitored, deleted or re-downloaded, and no other Sonarr setting is sent.
+   * Monitor exactly the confirmed selection, and optionally search its released, missing episodes. By default nothing
+   * outside the selection changes. With an explicit, confirmed "only my selected episodes" choice, the other episodes the
+   * user chose to stop are unmonitored first. Order matters, so that nothing unwanted is ever monitored at any moment:
+   * 1. turn off the other episodes the user chose (only with that choice), 2. stop monitoring new seasons (only with the
+   * "future episodes" choice), 3. turn on the selected episodes' flags (only those IDs), 4. season flags (requested seasons
+   * on; with the "future episodes" choice, others off) and series monitoring if needed, in one season pass without episode
+   * cascade, 5. re-read Sonarr and verify every change, 6. only then search the selected missing episodes by exact ID.
+   * Any failure stops before the search and reports what was applied. Nothing is deleted or re-downloaded, queued
+   * downloads are never cancelled, and no other Sonarr setting is sent.
    */
   async function requestEpisodes(showId: string, userId: string, request: EpisodeRequest) {
     const client = await requireClient(userId);
@@ -279,23 +300,29 @@ export function createSonarrService(deps: SonarrDeps) {
       }
       if (!matchesConfirmation(plan, request.expected)) throw new SonarrRequestError(409, 'selection_changed', 'Sonarr\'s episode list changed. Nothing was changed; please review the selection again.');
 
-      const done = { episodes: false, flags: false, search: false };
-      if (plan.monitorIds.length) {
-        try { await client.monitorEpisodes(plan.monitorIds); done.episodes = true; }
-        catch (error) {
-          if (error instanceof SonarrError && error.code === 'timeout') throw new SonarrRequestError(504, 'uncertain', 'Sonarr did not confirm in time. Some episodes may be monitored: check again before retrying. No search was started.');
-          if (error instanceof SonarrError) throw new SonarrRequestError(502, 'not_applied', 'Sonarr refused the change. Nothing was changed.');
-          throw error;
-        }
+      // The selection itself is never unmonitored (the plan excludes it); this guards that invariant against future edits.
+      if (plan.unmonitorIds.some(id => plan.selectedIds.includes(id))) throw new SonarrRequestError(500, 'internal', 'Sonarr integration is unavailable right now.');
+
+      const done = { unmonitored: false, newSeasons: false, episodes: false, flags: false, search: false };
+      const anyApplied = () => done.unmonitored || done.newSeasons || done.episodes || done.flags;
+      /** A write failed. Before anything was applied it is a clean refusal; afterwards a partial change, never followed by a search. */
+      const failed = (error: unknown, step: string): never => {
+        if (!(error instanceof SonarrError)) throw error;
+        if (error.code === 'timeout') throw new SonarrRequestError(504, 'uncertain', `Sonarr did not confirm in time (${step}). Part of the change may be applied: check again before retrying. No search was started.`, { applied: done, uncertain: step });
+        if (!anyApplied()) throw new SonarrRequestError(502, 'not_applied', 'Sonarr refused the change. Nothing was changed.');
+        throw new SonarrRequestError(502, 'partial', `Sonarr applied only part of the change (${step} failed). No search was started. Review the series and confirm again: only what is left is changed.`, { applied: done });
+      };
+      if (plan.unmonitorIds.length) {
+        try { await client.unmonitorEpisodes(plan.unmonitorIds); done.unmonitored = true; } catch (error) { failed(error, 'stopping other episodes'); }
       }
-      if (plan.enableSeries || plan.seasonNumbers.length) {
-        try { await client.seasonPass(seasonPassBody(seriesId, plan)); done.flags = true; }
-        catch (error) {
-          if (!(error instanceof SonarrError)) throw error;
-          throw new SonarrRequestError(502, 'partial', done.episodes
-            ? 'The episodes are marked monitored, but Sonarr did not confirm series or season monitoring. No search was started. Try again: nothing else is changed.'
-            : 'Sonarr did not confirm series or season monitoring. No search was started. Try again: nothing else is changed.', { applied: done });
-        }
+      if (plan.stopNewSeasons) {
+        try { await client.stopMonitoringNewSeasons(seriesId); done.newSeasons = true; } catch (error) { failed(error, 'stopping new seasons'); }
+      }
+      if (plan.monitorIds.length) {
+        try { await client.monitorEpisodes(plan.monitorIds); done.episodes = true; } catch (error) { failed(error, 'episode monitoring'); }
+      }
+      if (plan.enableSeries || plan.seasonNumbers.length || plan.unflagSeasons.length) {
+        try { await client.seasonPass(seasonPassBody(seriesId, plan)); done.flags = true; } catch (error) { failed(error, 'series or season monitoring'); }
       }
 
       // Verify from Sonarr itself before any search.
@@ -307,7 +334,9 @@ export function createSonarrService(deps: SonarrDeps) {
       }
       const monitoredNow = new Set(freshEpisodes.filter(episode => episode.monitored === true).map(episode => episode.id as number));
       const seasonsNow = new Map((freshSeries.seasons || []).map(season => [season.seasonNumber, season.monitored === true]));
-      const verified = freshSeries.monitored === true && plan.selectedIds.every(id => monitoredNow.has(id)) && plan.seasonNumbers.every(number => seasonsNow.get(number) === true);
+      const verified = freshSeries.monitored === true && plan.selectedIds.every(id => monitoredNow.has(id)) && plan.seasonNumbers.every(number => seasonsNow.get(number) === true)
+        && plan.unmonitorIds.every(id => !monitoredNow.has(id)) && plan.unflagSeasons.every(number => seasonsNow.get(number) === false)
+        && (!plan.stopNewSeasons || freshSeries.monitorNewItems === 'none');
       if (!verified) throw new SonarrRequestError(502, 'unverified', 'Sonarr did not report the requested monitoring, so no search was started. Check the series in Sonarr.', { applied: done });
 
       if (plan.searchIds.length) {
@@ -320,14 +349,18 @@ export function createSonarrService(deps: SonarrDeps) {
         }
       }
       existing.delete(String(match.tvdbId));
+      const queued = await queuedEpisodes(client, seriesId);
       return {
         requested: true,
         monitored: plan.monitorIds.length,
         alreadyMonitored: plan.counts.alreadyMonitored,
         seasons: plan.seasonNumbers,
         seriesMonitoringEnabled: plan.enableSeries,
+        unmonitored: plan.unmonitorIds.length,
+        seasonsUnflagged: plan.unflagSeasons,
+        newSeasonsStopped: plan.stopNewSeasons,
         searched: plan.searchIds.length,
-        view: episodesView(freshSeries, freshEpisodes, match.tvdbId, client),
+        view: episodesView(freshSeries, freshEpisodes, match.tvdbId, client, queued),
       };
     } finally {
       inFlight.delete(request.tvdbId);

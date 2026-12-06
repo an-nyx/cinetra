@@ -1,27 +1,29 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import axios from "axios";
 import { toast } from "sonner";
-import { AlertTriangle, Bookmark, Check, ChevronDown, Clock, Download, Info, Loader2, RotateCw, Search } from "lucide-react";
+import { AlertTriangle, Bookmark, BookmarkX, Check, ChevronDown, Clock, Download, Info, Loader2, RotateCw, Search } from "lucide-react";
 import { T, phrase, useLanguage } from "@/i18n";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { SonarrService } from "@/services/sonarr.service";
 import {
-  REQUEST_MODES, createSubmitGuard, displayYear, episodeRequest, fill, formatAirDate, modeDescriptions, modeLabels, planIsEmpty, planSelection, reloadAfter,
+  REQUEST_MODES, createSubmitGuard, displayYear, episodeRequest, fill, formatAirDate, hasFutureMonitoring, hasOtherMonitoring, modeDescriptions, modeLabels, planIsEmpty, planSelection, reloadAfter, stopsOtherMonitoring,
   requestErrorMessage, seasonCounts, seasonSelection, selectionProblem, stateLabels, toggle, toggleMany, visibleSeasons, withoutSpecials,
   type EpisodeState, type EpisodeView, type EpisodesView, type SeasonView, type Selection, type SelectionPlan, type SeriesSummary,
 } from "@/lib/sonarr";
 
 /**
  * Request precise episodes from Sonarr for a series that is already there: the entire series, specific seasons or
- * specific episodes. It only turns monitoring on for the selection (and optionally searches its released, missing
- * episodes). It never unmonitors, deletes or re-downloads anything, and never touches Cinetra's viewing data.
+ * specific episodes. It turns monitoring on for the selection (and optionally searches its released, missing episodes by
+ * exact ID). It always shows what else in the series is monitored, because Sonarr downloads that from RSS on its own, and
+ * only stops monitoring it after an explicit, confirmed "only my selected episodes" choice. It never deletes or
+ * re-downloads anything, never cancels queued downloads, and never touches Cinetra's viewing data.
  */
 const POLL_MS = 2500;
 const POLL_LIMIT = 24;
 const locales = { en: "en-US", fr: "fr-FR", ar: "ar" } as const;
 const errorOf = (error: unknown) => axios.isAxiosError(error) ? { code: (error.response?.data as { code?: string } | undefined)?.code, status: error.response?.status } : { code: undefined, status: undefined };
-const initialSelection: Selection = { mode: "seasons", seasons: [], episodeIds: [], search: false };
+const initialSelection: Selection = { mode: "seasons", seasons: [], episodeIds: [], search: false, only: false, stopMissing: true, stopFuture: false, acknowledged: false };
 
 export default function RequestEpisodesDialog({ open, onOpenChange, showId, series, justAdded = false }: {
   open: boolean; onOpenChange: (open: boolean) => void; showId: string; series: SeriesSummary; justAdded?: boolean;
@@ -58,6 +60,9 @@ export default function RequestEpisodesDialog({ open, onOpenChange, showId, seri
   }, [open, showId, polls, reload]);
 
   const plan = useMemo(() => view && !view.pending ? planSelection(view, selection) : null, [view, selection]);
+  // The confirmation covers exactly what was shown: any change to what would stop being monitored asks for it again.
+  const stopSignature = plan ? `${plan.unmonitorIds.join(",")}|${plan.unflagSeasons.join(",")}|${plan.stopNewSeasons}` : "";
+  useEffect(() => { setSelection(current => current.acknowledged ? { ...current, acknowledged: false } : current); }, [stopSignature]);
   const problem = selectionProblem(view, selection, plan);
   const seasons = view ? visibleSeasons(view, showSpecials) : [];
   const hasSpecials = !!view?.seasons.some(season => season.seasonNumber === 0 && season.episodes.length);
@@ -73,6 +78,7 @@ export default function RequestEpisodesDialog({ open, onOpenChange, showId, seri
         const result = await SonarrService.requestEpisodes(showId, episodeRequest(view, selection, plan));
         setView(result.view);
         const parts = [fill(phrase(language, "Episodes newly monitored: {n}"), { n: result.monitored })];
+        if (result.unmonitored) parts.push(fill(phrase(language, "Stopped monitoring: {n}"), { n: result.unmonitored }));
         if (result.searched) parts.push(fill(phrase(language, "Searching now: {n}"), { n: result.searched }));
         toast.success(phrase(language, "Sonarr updated"), { description: parts.join(" · ") });
         onOpenChange(false);
@@ -148,6 +154,8 @@ export default function RequestEpisodesDialog({ open, onOpenChange, showId, seri
               : phrase(language, plan.selectedIds.length ? "Nothing in this selection is both released and missing." : "Select episodes to see what can be searched.")}</span></span>
         </label>
 
+        {plan.selectedIds.length > 0 && hasOtherMonitoring(plan) && <OtherMonitoring view={view} plan={plan} selection={selection} disabled={submitting} onChange={patch => setSelection(current => ({ ...current, ...patch }))} />}
+
         <Summary plan={plan} selection={selection} />
       </div>}
 
@@ -159,7 +167,9 @@ export default function RequestEpisodesDialog({ open, onOpenChange, showId, seri
           <Button type="button" variant="ghost" className="min-h-11" disabled={submitting} onClick={() => onOpenChange(false)}><T>Cancel</T></Button>
           <Button type="button" className="h-auto min-h-11 gap-2 whitespace-normal py-2 leading-tight" disabled={!!problem || submitting} onClick={submit}>
             {submitting ? <Loader2 aria-hidden="true" className="size-4 animate-spin" /> : selection.search && plan?.searchIds.length ? <Search aria-hidden="true" className="size-4" /> : <Bookmark aria-hidden="true" className="size-4" />}
-            {phrase(language, submitting ? "Updating Sonarr…" : selection.search && plan?.searchIds.length ? "Confirm, monitor and search" : "Confirm and monitor")}
+            {phrase(language, submitting ? "Updating Sonarr…" : plan && stopsOtherMonitoring(plan)
+              ? selection.search && plan.searchIds.length ? "Confirm, update monitoring and search" : "Confirm and update monitoring"
+              : selection.search && plan?.searchIds.length ? "Confirm, monitor and search" : "Confirm and monitor")}
           </Button>
         </div>
       </div>
@@ -285,8 +295,15 @@ function Summary({ plan, selection }: { plan: SelectionPlan; selection: Selectio
         {fill(phrase(language, "Seasons set to monitored: {seasons}. Episodes Sonarr adds to them later are monitored too."), { seasons: seasonList })}
       </span></li>}
       {plan.enableSeries && <li className="flex gap-2"><Check aria-hidden="true" className="mt-0.5 size-3.5 shrink-0 text-primary" /><span><T>Series monitoring will be turned on (required for downloads).</T></span></li>}
-      {plan.alsoActivated > 0 && <li className="flex gap-2"><AlertTriangle aria-hidden="true" className="mt-0.5 size-3.5 shrink-0 text-amber-400" /><span>
-        {fill(phrase(language, "{n} other episodes were already marked monitored in Sonarr and become active too. Cinetra leaves them as they are."), { n: plan.alsoActivated })}
+      {plan.unmonitorIds.length > 0 && <li className="flex gap-2"><BookmarkX aria-hidden="true" className="mt-0.5 size-3.5 shrink-0 text-amber-500" /><span>
+        {fill(phrase(language, "Stop monitoring {n} episodes you did not select."), { n: plan.unmonitorIds.length })}
+      </span></li>}
+      {plan.unflagSeasons.length > 0 && <li className="flex gap-2"><BookmarkX aria-hidden="true" className="mt-0.5 size-3.5 shrink-0 text-amber-500" /><span>
+        {fill(phrase(language, "Seasons no longer monitored for new episodes: {seasons}."), { seasons: plan.unflagSeasons.map(number => seasonName(language, number)).join(", ") })}
+      </span></li>}
+      {plan.stopNewSeasons && <li className="flex gap-2"><BookmarkX aria-hidden="true" className="mt-0.5 size-3.5 shrink-0 text-amber-500" /><span><T>New seasons will no longer be monitored automatically.</T></span></li>}
+      {hasOtherMonitoring(plan) && !stopsOtherMonitoring(plan) && <li className="flex gap-2"><AlertTriangle aria-hidden="true" className="mt-0.5 size-3.5 shrink-0 text-amber-500" /><span>
+        <T>Other monitoring in this series stays as it is, so Sonarr may still download those episodes.</T>
       </span></li>}
       <li className="flex gap-2"><Search aria-hidden="true" className="mt-0.5 size-3.5 shrink-0 text-primary" /><span>
         {selection.search && plan.searchIds.length
@@ -297,6 +314,67 @@ function Summary({ plan, selection }: { plan: SelectionPlan; selection: Selectio
         {fill(phrase(language, "In this selection: {d} on disk, {m} missing, {u} not released yet."), { d: plan.counts.downloaded, m: plan.counts.missing, u: plan.counts.unreleased })}
       </span></li>}
     </ul>
-    <p className="text-xs text-muted-foreground">{phrase(language, empty ? "Everything selected is already monitored." : "Nothing is unmonitored, deleted or re-downloaded. Your Cinetra progress is unchanged.")}</p>
+    <p className="text-xs text-muted-foreground">{phrase(language, empty ? "Everything selected is already monitored."
+      : stopsOtherMonitoring(plan) ? "Nothing is deleted or re-downloaded, and queued downloads are not cancelled. Your Cinetra progress is unchanged."
+        : "Nothing is unmonitored, deleted or re-downloaded. Your Cinetra progress is unchanged.")}</p>
+  </section>;
+}
+
+/**
+ * What else in this series Sonarr monitors (and so may download from RSS without any request), and the explicit choice
+ * to keep it or to request only the selected episodes. Missing and future episodes are separate choices, and stopping
+ * anything needs its own confirmation. Queued downloads are never cancelled by Cinetra.
+ */
+function OtherMonitoring({ view, plan, selection, disabled, onChange }: {
+  view: EpisodesView; plan: SelectionPlan; selection: Selection; disabled: boolean; onChange: (patch: Partial<Selection>) => void;
+}) {
+  const { language } = useLanguage();
+  const seasons = plan.futureSeasons.map(number => seasonName(language, number)).join(", ");
+  const queued = typeof view.queuedEpisodes === "number" ? view.queuedEpisodes : null;
+  const future = hasFutureMonitoring(plan);
+  const futureParts = [
+    plan.otherUpcoming.length ? fill(phrase(language, "{n} upcoming episodes"), { n: plan.otherUpcoming.length }) : null,
+    plan.futureSeasons.length ? fill(phrase(language, "new episodes in {seasons}"), { seasons }) : null,
+    plan.newSeasonsMonitored ? phrase(language, "new seasons") : null,
+  ].filter(Boolean).join(" · ");
+  const option = (only: boolean, label: string, description: string) => <label className="flex min-h-11 cursor-pointer items-start gap-3 rounded-xl border bg-background/60 p-3 has-[:checked]:border-primary/50 has-[:checked]:bg-primary/5">
+    <input type="radio" name="sonarr-other-monitoring" className="mt-0.5 size-5 shrink-0 accent-[var(--primary)]" disabled={disabled} checked={(selection.only === true) === only}
+      onChange={() => onChange({ only, acknowledged: false })} />
+    <span><span className="font-medium">{phrase(language, label)}</span><span className="block text-xs text-muted-foreground">{phrase(language, description)}</span></span>
+  </label>;
+  return <section aria-labelledby="sonarr-other-monitoring" className="space-y-3 rounded-2xl border border-amber-400/40 bg-amber-400/10 p-3 text-sm">
+    <h3 id="sonarr-other-monitoring" className="flex items-center gap-2 font-semibold"><AlertTriangle aria-hidden="true" className="size-4 shrink-0 text-amber-500" /><T>Other monitored episodes in this series</T></h3>
+    <ul className="space-y-1.5 text-xs leading-5">
+      {plan.otherMissing.length > 0 && <li>{fill(phrase(language, "{n} other released episodes are monitored and missing. Sonarr can download them automatically from RSS at any time."), { n: plan.otherMissing.length })}</li>}
+      {plan.otherUpcoming.length > 0 && <li>{fill(phrase(language, "{n} other upcoming episodes are monitored. Sonarr downloads them when they are released."), { n: plan.otherUpcoming.length })}</li>}
+      {plan.futureSeasons.length > 0 && <li>{fill(phrase(language, "Monitored seasons: {seasons}. Episodes Sonarr adds to them later are monitored automatically."), { seasons })}</li>}
+      {plan.newSeasonsMonitored && <li><T>New seasons of this series are monitored automatically.</T></li>}
+      {queued !== null && queued > 0 && <li>{fill(phrase(language, "{n} episodes of this series are already in Sonarr's download queue."), { n: queued })}</li>}
+      <li className="text-muted-foreground"><T>{"Changing monitoring never cancels queued or in-progress downloads. Remove those in Sonarr if you don't want them."}</T></li>
+    </ul>
+    <div role="radiogroup" aria-labelledby="sonarr-other-monitoring" className="space-y-2">
+      {option(false, "Keep other monitoring as it is", "Nothing outside your selection changes.")}
+      {option(true, "Only my selected episodes", "Stop monitoring what you choose below, so Sonarr downloads only your selection.")}
+    </div>
+    {selection.only && <div className="space-y-2 border-t border-amber-400/30 pt-3">
+      <label className={`flex min-h-11 items-start gap-3 ${plan.otherMissing.length ? "cursor-pointer" : "cursor-not-allowed opacity-60"}`}>
+        <input type="checkbox" className="mt-0.5 size-5 shrink-0 accent-[var(--primary)]" disabled={disabled || !plan.otherMissing.length} checked={selection.stopMissing === true && plan.otherMissing.length > 0}
+          onChange={event => onChange({ stopMissing: event.target.checked })} />
+        <span><span className="font-medium">{fill(phrase(language, "Stop monitoring the {n} other missing episodes"), { n: plan.otherMissing.length })}</span>
+          <span className="block text-xs text-muted-foreground"><T>Already released, with no file. Sonarr stops downloading them from RSS.</T></span></span>
+      </label>
+      <label className={`flex min-h-11 items-start gap-3 ${future ? "cursor-pointer" : "cursor-not-allowed opacity-60"}`}>
+        <input type="checkbox" className="mt-0.5 size-5 shrink-0 accent-[var(--primary)]" disabled={disabled || !future} checked={selection.stopFuture === true && future}
+          onChange={event => onChange({ stopFuture: event.target.checked })} />
+        <span><span className="font-medium"><T>Also stop monitoring future episodes</T></span>
+          <span className="block text-xs text-muted-foreground">{future ? `${futureParts}. ${phrase(language, "Episodes released later are not downloaded unless you request them.")}` : phrase(language, "Nothing in the future is monitored.")}</span></span>
+      </label>
+      {stopsOtherMonitoring(plan) && <label className="flex min-h-11 cursor-pointer items-start gap-3 rounded-xl border border-amber-400/50 bg-background/70 p-3">
+        <input type="checkbox" className="mt-0.5 size-5 shrink-0 accent-[var(--primary)]" disabled={disabled} checked={selection.acknowledged === true}
+          onChange={event => onChange({ acknowledged: event.target.checked })} />
+        <span className="text-xs leading-5"><span className="font-medium"><T>I confirm Cinetra may stop monitoring these episodes in Sonarr.</T></span>
+          <span className="block text-muted-foreground"><T>Files on disk stay, and downloads already queued are not cancelled. You can monitor them again later.</T></span></span>
+      </label>}
+    </div>}
   </section>;
 }

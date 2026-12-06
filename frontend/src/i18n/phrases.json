@@ -2382,5 +2382,137 @@
   "Series completed!": [
     "Série terminée !",
     "اكتمل المسلسل!"
+  ],
+  "Choose what to stop monitoring, or keep other monitoring as it is.": [
+    "Choisissez ce qui ne doit plus être surveillé, ou gardez la surveillance actuelle.",
+    "اختر ما تريد إيقاف مراقبته، أو أبقِ المراقبة الأخرى كما هي."
+  ],
+  "Confirm that Cinetra may stop monitoring episodes you did not select.": [
+    "Confirmez que Cinetra peut arrêter de surveiller les épisodes que vous n'avez pas choisis.",
+    "أكّد أنه يمكن لـ Cinetra إيقاف مراقبة الحلقات التي لم تخترها."
+  ],
+  "Sonarr did not confirm in time. Part of the change may be applied: check again before retrying. No search was started.": [
+    "Sonarr n'a pas confirmé à temps. Une partie du changement a peut-être été appliquée : vérifiez avant de réessayer. Aucune recherche n'a été lancée.",
+    "لم يؤكّد Sonarr في الوقت المحدد. ربما طُبّق جزء من التغيير: تحقّق قبل إعادة المحاولة. لم يبدأ أي بحث."
+  ],
+  "Sonarr applied only part of the change. No search was started. Review the series and confirm again: only what is left is changed.": [
+    "Sonarr n'a appliqué qu'une partie du changement. Aucune recherche n'a été lancée. Vérifiez la série et confirmez à nouveau : seul ce qui reste sera modifié.",
+    "طبّق Sonarr جزءًا فقط من التغيير. لم يبدأ أي بحث. راجع المسلسل وأكّد مجددًا: سيُغيَّر ما تبقّى فقط."
+  ],
+  "Stopped monitoring: {n}": [
+    "Surveillance arrêtée : {n}",
+    "أُوقفت المراقبة: {n}"
+  ],
+  "Confirm, update monitoring and search": [
+    "Confirmer, mettre à jour la surveillance et rechercher",
+    "تأكيد وتحديث المراقبة والبحث"
+  ],
+  "Confirm and update monitoring": [
+    "Confirmer et mettre à jour la surveillance",
+    "تأكيد وتحديث المراقبة"
+  ],
+  "Stop monitoring {n} episodes you did not select.": [
+    "Arrêter de surveiller {n} épisodes que vous n'avez pas choisis.",
+    "إيقاف مراقبة {n} حلقات لم تخترها."
+  ],
+  "Seasons no longer monitored for new episodes: {seasons}.": [
+    "Saisons dont les nouveaux épisodes ne seront plus surveillés : {seasons}.",
+    "مواسم لن تُراقَب حلقاتها الجديدة بعد الآن: {seasons}."
+  ],
+  "New seasons will no longer be monitored automatically.": [
+    "Les nouvelles saisons ne seront plus surveillées automatiquement.",
+    "لن تُراقَب المواسم الجديدة تلقائيًا بعد الآن."
+  ],
+  "Other monitoring in this series stays as it is, so Sonarr may still download those episodes.": [
+    "Le reste de la surveillance de cette série ne change pas : Sonarr peut donc toujours télécharger ces épisodes.",
+    "تبقى المراقبة الأخرى في هذا المسلسل كما هي، لذا قد يظل Sonarr ينزّل تلك الحلقات."
+  ],
+  "Nothing is deleted or re-downloaded, and queued downloads are not cancelled. Your Cinetra progress is unchanged.": [
+    "Rien n'est supprimé ni retéléchargé, et les téléchargements en file d'attente ne sont pas annulés. Votre progression Cinetra ne change pas.",
+    "لا يُحذف أي شيء ولا يُعاد تنزيله، ولا تُلغى التنزيلات في قائمة الانتظار. يبقى تقدّمك في Cinetra دون تغيير."
+  ],
+  "{n} upcoming episodes": [
+    "{n} épisodes à venir",
+    "{n} حلقات قادمة"
+  ],
+  "new episodes in {seasons}": [
+    "nouveaux épisodes de {seasons}",
+    "الحلقات الجديدة في {seasons}"
+  ],
+  "new seasons": [
+    "nouvelles saisons",
+    "المواسم الجديدة"
+  ],
+  "Other monitored episodes in this series": [
+    "Autres épisodes surveillés dans cette série",
+    "حلقات أخرى مراقَبة في هذا المسلسل"
+  ],
+  "{n} other released episodes are monitored and missing. Sonarr can download them automatically from RSS at any time.": [
+    "{n} autres épisodes sortis sont surveillés et manquants. Sonarr peut les télécharger automatiquement via RSS à tout moment.",
+    "هناك {n} حلقات أخرى معروضة ومراقَبة ومفقودة. يمكن لـ Sonarr تنزيلها تلقائيًا عبر RSS في أي وقت."
+  ],
+  "{n} other upcoming episodes are monitored. Sonarr downloads them when they are released.": [
+    "{n} autres épisodes à venir sont surveillés. Sonarr les téléchargera à leur sortie.",
+    "هناك {n} حلقات أخرى قادمة مراقَبة. سينزّلها Sonarr عند عرضها."
+  ],
+  "Monitored seasons: {seasons}. Episodes Sonarr adds to them later are monitored automatically.": [
+    "Saisons surveillées : {seasons}. Les épisodes que Sonarr y ajoutera plus tard seront surveillés automatiquement.",
+    "مواسم مراقَبة: {seasons}. الحلقات التي يضيفها Sonarr إليها لاحقًا ستُراقَب تلقائيًا."
+  ],
+  "New seasons of this series are monitored automatically.": [
+    "Les nouvelles saisons de cette série sont surveillées automatiquement.",
+    "المواسم الجديدة من هذا المسلسل تُراقَب تلقائيًا."
+  ],
+  "{n} episodes of this series are already in Sonarr's download queue.": [
+    "{n} épisodes de cette série sont déjà dans la file de téléchargement de Sonarr.",
+    "هناك {n} حلقات من هذا المسلسل في قائمة تنزيلات Sonarr بالفعل."
+  ],
+  "Changing monitoring never cancels queued or in-progress downloads. Remove those in Sonarr if you don't want them.": [
+    "Modifier la surveillance n'annule jamais les téléchargements en attente ou en cours. Supprimez-les dans Sonarr si vous n'en voulez pas.",
+    "تغيير المراقبة لا يلغي أبدًا التنزيلات المنتظرة أو الجارية. احذفها من Sonarr إن لم تكن تريدها."
+  ],
+  "Keep other monitoring as it is": [
+    "Garder le reste de la surveillance tel quel",
+    "إبقاء المراقبة الأخرى كما هي"
+  ],
+  "Nothing outside your selection changes.": [
+    "Rien ne change en dehors de votre sélection.",
+    "لا يتغيّر أي شيء خارج اختيارك."
+  ],
+  "Only my selected episodes": [
+    "Seulement les épisodes choisis",
+    "الحلقات التي اخترتها فقط"
+  ],
+  "Stop monitoring what you choose below, so Sonarr downloads only your selection.": [
+    "Arrêter de surveiller ce que vous choisissez ci-dessous, pour que Sonarr ne télécharge que votre sélection.",
+    "إيقاف مراقبة ما تختاره أدناه، كي ينزّل Sonarr اختيارك فقط."
+  ],
+  "Stop monitoring the {n} other missing episodes": [
+    "Arrêter de surveiller les {n} autres épisodes manquants",
+    "إيقاف مراقبة الحلقات المفقودة الأخرى ({n})"
+  ],
+  "Already released, with no file. Sonarr stops downloading them from RSS.": [
+    "Déjà sortis, sans fichier. Sonarr arrête de les télécharger via RSS.",
+    "معروضة بالفعل وبلا ملف. سيتوقف Sonarr عن تنزيلها عبر RSS."
+  ],
+  "Also stop monitoring future episodes": [
+    "Arrêter aussi de surveiller les épisodes futurs",
+    "إيقاف مراقبة الحلقات المستقبلية أيضًا"
+  ],
+  "Episodes released later are not downloaded unless you request them.": [
+    "Les épisodes qui sortiront plus tard ne seront téléchargés que si vous les demandez.",
+    "لن تُنزَّل الحلقات التي تُعرض لاحقًا إلا إذا طلبتها."
+  ],
+  "Nothing in the future is monitored.": [
+    "Rien de futur n'est surveillé.",
+    "لا يُراقَب أي شيء مستقبلي."
+  ],
+  "I confirm Cinetra may stop monitoring these episodes in Sonarr.": [
+    "Je confirme que Cinetra peut arrêter de surveiller ces épisodes dans Sonarr.",
+    "أؤكّد أنه يمكن لـ Cinetra إيقاف مراقبة هذه الحلقات في Sonarr."
+  ],
+  "Files on disk stay, and downloads already queued are not cancelled. You can monitor them again later.": [
+    "Les fichiers sur le disque restent, et les téléchargements déjà en file d'attente ne sont pas annulés. Vous pourrez les surveiller à nouveau plus tard.",
+    "تبقى الملفات على القرص، ولا تُلغى التنزيلات الموجودة في قائمة الانتظار. يمكنك مراقبتها مجددًا لاحقًا."
   ]
 }

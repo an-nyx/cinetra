@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {
   addErrorMessage, addRequest, createStatusCache, createSubmitGuard, displayYear, episodeRequest, fill, formatFreeSpace, initialForm, modeDescriptions, modeLabels,
-  panelView, planIsEmpty, planSelection, reloadAfter, requestErrorMessage, seasonSelection, selectionProblem, stateLabels, toggle, toggleMany, validateForm,
+  hasFutureMonitoring, hasOtherMonitoring, panelView, planIsEmpty, planSelection, reloadAfter, requestErrorMessage, stopsOtherMonitoring, seasonSelection, selectionProblem, stateLabels, toggle, toggleMany, validateForm,
   visibleSeasons, withoutSpecials,
 } from '../src/lib/sonarr.ts';
 
@@ -178,13 +178,13 @@ test('plan: specific episodes search only selected, released, missing ones', () 
   assert.deepEqual(plan.searchIds, [1003]);
   assert.equal(plan.alsoActivated, 1, 'warns about the already-flagged episode that series monitoring would activate');
   const request = episodeRequest(v, sel({ mode: 'episodes', episodeIds: [1001, 1003, 2002], search: true }), plan);
-  assert.deepEqual(request, { tvdbId: 81189, mode: 'episodes', episodeIds: [1001, 1003, 2002], search: true, expected: { monitor: 3, seasons: 0, search: 1, enableSeries: true } });
+  assert.deepEqual(request, { tvdbId: 81189, mode: 'episodes', episodeIds: [1001, 1003, 2002], search: true, expected: { monitor: 3, seasons: 0, search: 1, enableSeries: true, unmonitor: 0, unflag: 0, stopNewSeasons: false, exact: { monitorIds: [1001, 1003, 2002], seasons: [], searchIds: [1003], unmonitorIds: [], unflagSeasons: [] } } });
 });
 
 test('requests: mode-specific bodies and an honest confirmation', () => {
   const v = view();
   const series = sel({ mode: 'series', seasons: [1], episodeIds: [1002] });
-  assert.deepEqual(episodeRequest(v, series, planSelection(v, series)), { tvdbId: 81189, mode: 'series', search: false, expected: { monitor: 6, seasons: 3, search: 0, enableSeries: true } }, 'leftover picks of other modes are not sent');
+  assert.deepEqual(episodeRequest(v, series, planSelection(v, series)), { tvdbId: 81189, mode: 'series', search: false, expected: { monitor: 6, seasons: 3, search: 0, enableSeries: true, unmonitor: 0, unflag: 0, stopNewSeasons: false, exact: { monitorIds: [1001, 1002, 1003, 2001, 2002, 3001], seasons: [1, 2, 3], searchIds: [], unmonitorIds: [], unflagSeasons: [] } } }, 'leftover picks of other modes are not sent');
   const seasons = sel({ seasons: [3, 1], episodeIds: [1002] });
   assert.deepEqual(episodeRequest(v, seasons, planSelection(v, seasons)).seasons, [1, 3]);
   const noSearchable = sel({ mode: 'episodes', episodeIds: [1001], search: true });
@@ -224,4 +224,87 @@ test('request errors: clear messages; stale states reload before retrying', () =
   assert.match(requestErrorMessage('search_failed', 502), /Monitoring is saved/);
   assert.match(requestErrorMessage(undefined, 429), /Too many/);
   assert.ok(reloadAfter('selection_changed') && reloadAfter('partial') && !reloadAfter('forbidden'));
+});
+
+/* ---------- Other monitored episodes (MobLand regression) ---------- */
+
+/** Everything monitored after files were deleted: the series as Sonarr kept it. */
+const allMonitored = (overrides = {}) => {
+  const v = view({ seriesMonitored: true, newSeasonsMonitored: true, queuedEpisodes: 3, ...overrides });
+  for (const season of v.seasons) { season.monitored = season.seasonNumber > 0; for (const episode of season.episodes) episode.monitored = season.seasonNumber > 0; }
+  return v;
+};
+
+test('other monitoring is always reported, whatever the series monitoring state', () => {
+  for (const seriesMonitored of [true, false]) {
+    const plan = planSelection(allMonitored({ seriesMonitored }), sel({ mode: 'episodes', episodeIds: [1003] }));
+    assert.deepEqual(plan.otherMissing, [1002, 2001], `series monitored: ${seriesMonitored}`);
+    assert.deepEqual(plan.otherUpcoming, [2002, 3001]);
+    assert.deepEqual(plan.futureSeasons, [1, 2, 3]);
+    assert.equal(plan.newSeasonsMonitored, true);
+    assert.ok(hasOtherMonitoring(plan) && hasFutureMonitoring(plan));
+    assert.ok(!stopsOtherMonitoring(plan), 'reporting alone changes nothing');
+  }
+  const quiet = planSelection(view(), sel({ mode: 'episodes', episodeIds: [1003] }));
+  assert.ok(!hasOtherMonitoring(quiet), 'nothing else monitored: no warning');
+  const requestedSeason = planSelection(allMonitored(), sel({ seasons: [2] }));
+  assert.deepEqual(requestedSeason.futureSeasons, [1, 3], 'a requested season is part of the selection');
+});
+
+test('MobLand: two already-monitored episodes, default keeps everything and searches exactly them', () => {
+  const v = allMonitored();
+  const selection = sel({ mode: 'episodes', episodeIds: [1002, 1003], search: true });
+  const plan = planSelection(v, selection);
+  assert.deepEqual([plan.monitorIds, plan.unmonitorIds, plan.unflagSeasons, plan.stopNewSeasons], [[], [], [], false]);
+  assert.equal(selectionProblem(v, selection, plan), null);
+  assert.deepEqual(episodeRequest(v, selection, plan), { tvdbId: 81189, mode: 'episodes', episodeIds: [1002, 1003], search: true, expected: { monitor: 0, seasons: 0, search: 2, enableSeries: false, unmonitor: 0, unflag: 0, stopNewSeasons: false, exact: { monitorIds: [], seasons: [], searchIds: [1002, 1003], unmonitorIds: [], unflagSeasons: [] } } }, 'no "others" field: the server keeps other monitoring');
+});
+
+test('only my selected episodes: missing and future are separate, and confirmation is required', () => {
+  const v = allMonitored();
+  const base = { mode: 'episodes', episodeIds: [1003], search: true, only: true };
+  const neither = sel({ ...base, stopMissing: false, stopFuture: false });
+  assert.equal(selectionProblem(v, neither, planSelection(v, neither)), 'Choose what to stop monitoring, or keep other monitoring as it is.');
+
+  const missing = sel({ ...base, stopMissing: true, stopFuture: false });
+  const missingPlan = planSelection(v, missing);
+  assert.deepEqual([missingPlan.unmonitorIds, missingPlan.unflagSeasons, missingPlan.stopNewSeasons], [[1002, 2001], [], false]);
+  assert.equal(selectionProblem(v, missing, missingPlan), 'Confirm that Cinetra may stop monitoring episodes you did not select.');
+  const confirmedMissing = { ...missing, acknowledged: true };
+  assert.equal(selectionProblem(v, confirmedMissing, planSelection(v, confirmedMissing)), null);
+  assert.deepEqual(episodeRequest(v, confirmedMissing, planSelection(v, confirmedMissing)), {
+    tvdbId: 81189, mode: 'episodes', episodeIds: [1003], search: true, others: { missing: true, future: false, confirmed: true },
+    expected: { monitor: 0, seasons: 0, search: 1, enableSeries: false, unmonitor: 2, unflag: 0, stopNewSeasons: false, exact: { monitorIds: [], seasons: [], searchIds: [1003], unmonitorIds: [1002, 2001], unflagSeasons: [] } },
+  });
+
+  const future = sel({ ...base, stopMissing: false, stopFuture: true, acknowledged: true });
+  const futurePlan = planSelection(v, future);
+  assert.deepEqual([futurePlan.unmonitorIds, futurePlan.unflagSeasons, futurePlan.stopNewSeasons], [[2002, 3001], [1, 2, 3], true]);
+  assert.deepEqual(episodeRequest(v, future, futurePlan).expected, { monitor: 0, seasons: 0, search: 1, enableSeries: false, unmonitor: 2, unflag: 3, stopNewSeasons: true, exact: { monitorIds: [], seasons: [], searchIds: [1003], unmonitorIds: [2002, 3001], unflagSeasons: [1, 2, 3] } });
+
+  const keep = sel({ ...base, only: false, stopMissing: true, stopFuture: true, acknowledged: true });
+  assert.ok(!stopsOtherMonitoring(planSelection(v, keep)), 'stop choices are ignored unless "only my selected episodes" is chosen');
+  assert.ok(!('others' in episodeRequest(v, keep, planSelection(v, keep))));
+  for (const plan of [missingPlan, futurePlan]) assert.ok(!plan.unmonitorIds.some(id => plan.selectedIds.includes(id)), 'the selection is never unmonitored');
+});
+
+test('only my selected episodes alone is a valid request; existing modes are unchanged', () => {
+  const v = allMonitored();
+  const only = sel({ mode: 'episodes', episodeIds: [1003], only: true, stopMissing: true, acknowledged: true });
+  const plan = planSelection(v, only);
+  assert.ok(!planIsEmpty(plan), 'stopping other monitoring is a change even when the selection is already monitored');
+  const series = sel({ mode: 'series', only: true, stopMissing: true, stopFuture: true, acknowledged: true });
+  const seriesPlan = planSelection(v, series);
+  assert.deepEqual([seriesPlan.unmonitorIds, seriesPlan.unflagSeasons], [[], []], 'entire series: nothing regular is outside the selection');
+  const fresh = planSelection(view(), sel({ mode: 'series' }));
+  assert.deepEqual(fresh.seasonNumbers, [1, 2, 3]); assert.equal(fresh.enableSeries, true);
+});
+
+test('dialog: the warning, the separate choices, the confirmation and the queue notice are wired', () => {
+  const dialog = fs.readFileSync(new URL('../src/components/sonarr-episodes.tsx', import.meta.url), 'utf8');
+  assert.match(dialog, /plan\.selectedIds\.length > 0 && hasOtherMonitoring\(plan\) && <OtherMonitoring/, 'warning shown with every selection whenever other monitoring exists');
+  assert.match(dialog, /only: false, stopMissing: true, stopFuture: false, acknowledged: false/, 'default keeps other monitoring; future is never pre-selected');
+  assert.match(dialog, /stopsOtherMonitoring\(plan\) && <label/, 'confirmation checkbox appears for any stop');
+  assert.match(dialog, /never cancels queued or in-progress downloads/);
+  assert.match(dialog, /current\.acknowledged \? \{ \.\.\.current, acknowledged: false \}/, 'confirmation resets when what would stop changes');
 });
