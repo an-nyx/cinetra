@@ -1,4 +1,4 @@
-import type { ReleaseEvent } from "./upcoming-calendar.ts";
+import { verifiedReleaseAt, type ReleaseEvent } from "./upcoming-calendar.ts";
 
 /**
  * Countdown to the next release (display only). It reads the verified instants the schedule already carries and
@@ -8,12 +8,10 @@ import type { ReleaseEvent } from "./upcoming-calendar.ts";
 export const COUNTDOWN_HORIZON_MS = 24 * 60 * 60 * 1000;
 
 /** Only instants Cinetra itself releases at: a verified TVMaze premiere or a documented manual time. */
-const VERIFIED_SOURCES = new Set(["tvmaze_exact", "manual_override"]);
 export function verifiedReleaseInstant(event: Pick<ReleaseEvent, "episodes">): string | null {
   const instants = event.episodes
-    .filter(episode => episode.releaseAt && episode.releaseSource && VERIFIED_SOURCES.has(episode.releaseSource))
-    .map(episode => episode.releaseAt as string)
-    .filter(value => Number.isFinite(Date.parse(value)))
+    .map(verifiedReleaseAt)
+    .filter(value => value !== null)
     .sort();
   return instants[0] ?? null;
 }

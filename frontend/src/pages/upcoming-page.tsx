@@ -81,7 +81,7 @@ function ReleaseCard({ event, onOpen, countdownAt }: { event: ReleaseEvent; onOp
 export default function UpcomingPage() {
   const { language } = useLanguage();
   const { schedule, cached, building, loading, refreshing, error, refresh } = useUpcomingSchedule();
-  const now = useNow();
+  const now = useNow(schedule?.releases);
   const [params] = useSearchParams();
   const [category, setCategory] = useState<"all" | "tv" | "movies">(params.get("category") === "movies" ? "movies" : "all");
   const movies = useMovieDiscovery();
