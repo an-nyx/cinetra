@@ -48,9 +48,9 @@ export default function WelcomePage() {
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [allNew, setAllNew] = useState(false);
-  const now = useNow();
   // Coming soon reads the same TVMaze schedule and grouping as the Upcoming page, and loads on its own (never blocks Home).
   const upcoming = useUpcomingSchedule();
+  const now = useNow(upcoming.schedule?.releases);
   const movieDiscovery = useMovieDiscovery();
   const upcomingMovies = useMemo(() => filterMovieReleases(movieDiscovery.data?.releases || [], "all", now).slice(0, 3), [movieDiscovery.data, now]);
 

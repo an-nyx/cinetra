@@ -17,12 +17,19 @@ export const dayKey = (date: Date) => `${date.getFullYear()}-${pad(date.getMonth
 /** Local midnight of a YYYY-MM-DD day (no UTC parsing, so no off-by-one). */
 export const parseDay = (key: string) => { const [y, m, d] = key.split("-").map(Number); return new Date(y, m - 1, d); };
 const addDays = (key: string, days: number) => { const date = parseDay(key); date.setDate(date.getDate() + days); return dayKey(date); };
+export function verifiedReleaseAt(release: Pick<UpcomingRelease, "releaseAt" | "releaseSource">) {
+  const { releaseAt, releaseSource } = release;
+  return releaseAt && (releaseSource === "tvmaze_exact" || releaseSource === "manual_override") && Number.isFinite(Date.parse(releaseAt))
+    ? releaseAt
+    : null;
+}
+
 /**
  * The confirmed instant shown for a release: Cinetra's release time when it is a verified TVMaze premiere or a
  * documented manual time (the moment Home and the Watch Room switch), else TVMaze's confirmed air time, else none.
  */
 export const releaseTimestamp = (release: Pick<UpcomingRelease, "airTimestamp" | "releaseAt" | "releaseSource">) =>
-  release.releaseAt && (release.releaseSource === "tvmaze_exact" || release.releaseSource === "manual_override") ? release.releaseAt : release.airTimestamp;
+  verifiedReleaseAt(release) ?? release.airTimestamp;
 /** The local calendar day a release belongs to. */
 export const releaseDay = (release: Pick<UpcomingRelease, "airTimestamp" | "airDate" | "releaseAt" | "releaseSource">) => {
   const timestamp = releaseTimestamp(release);
@@ -46,15 +53,19 @@ export type ReleaseEvent = {
 /**
  * One event per show per local day: several new episodes of the same show released on the same day become one
  * card; episodes on other days stay on their own days. Entries are deduplicated by their stable TVMaze ID, and days
- * before the viewer's today are dropped. Grouping is by show identity only, never by title.
+ * before the viewer's today are dropped once any conservative tracking delay has passed. Verified episodes drop
+ * at their release instant. Grouping is by show identity only, never by title.
  */
 export function groupReleaseEvents(releases: UpcomingRelease[], now: Date): ReleaseEvent[] {
   const today = dayKey(now);
+  const nowMs = now.getTime();
   const instant = now.toISOString();
   const unique = new Map<string, UpcomingRelease>();
   for (const release of releases) if (release && !unique.has(release.id)) unique.set(release.id, release);
   const events = new Map<string, ReleaseEvent>();
   for (const release of unique.values()) {
+    const verifiedAt = verifiedReleaseAt(release);
+    if (verifiedAt && Date.parse(verifiedAt) <= nowMs) continue;
     const day = releaseDay(release);
     // A past day stays listed while Cinetra has not released the episode yet, so it is never missing everywhere.
     if (day < today && !(release.releaseAt && release.releaseAt > instant)) continue;

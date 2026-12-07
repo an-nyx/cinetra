@@ -1,7 +1,8 @@
 /* global process */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { groupReleaseEvents, releaseDay, releaseTimestamp } from '../src/lib/upcoming-calendar.ts';
+import { calendarFilters, filterEvents, groupReleaseEvents, releaseDay, releaseTimestamp } from '../src/lib/upcoming-calendar.ts';
+import { nextCalendarUpdate, watchCalendarClock } from '../src/lib/upcoming-clock.ts';
 import { isEpisodeReleased } from '../src/lib/release.ts';
 
 // Upcoming shows the same release instant Home and the Watch Room use (the server's releaseAt).
@@ -11,7 +12,14 @@ const release = (over = {}) => ({
   season: 3, number: 7, name: 'Episode 7', airDate: '2026-11-25', airTime: null, airTimestamp: null, runtime: 60, seasonPremiere: false,
   channel: 'Prime Video', streaming: true, scheduleSource: 'TVMaze', releaseAt: null, releaseSource: null, ...over,
 });
-const withTZ = (tz, fn) => { const previous = process.env.TZ; process.env.TZ = tz; try { return fn(); } finally { process.env.TZ = previous; } };
+const withTZ = (tz, fn) => {
+  const previous = process.env.TZ;
+  process.env.TZ = tz;
+  try { return fn(); } finally {
+    if (previous === undefined) delete process.env.TZ;
+    else process.env.TZ = previous;
+  }
+};
 
 test('a documented manual time decides the day and time shown (fixture: Tue 18:00 Los Angeles = Wed 02:00Z)', () => withTZ('Europe/Paris', () => {
   const r = release({ releaseAt: '2026-11-25T02:00:00.000Z', releaseSource: 'manual_override' });
@@ -45,12 +53,89 @@ test('a past-dated release stays listed until Cinetra releases it, then disappea
   assert.equal(groupReleaseEvents([release({ airDate: '2026-11-25' })], new Date('2026-11-27T11:59:00Z')).length, 0);
 }));
 
-test('upcoming and release agree for every instant around the release', () => {
-  const r = release({ releaseAt: '2026-11-25T02:00:00.000Z', releaseSource: 'manual_override' });
-  for (const now of ['2026-11-24T20:00:00Z', '2026-11-25T01:59:59Z', '2026-11-25T02:00:00Z', '2026-11-25T12:00:00Z']) withTZ('UTC', () => {
-    const listedToday = groupReleaseEvents([r], new Date(now)).some(e => e.day >= now.slice(0, 10));
-    const released = isEpisodeReleased(r, now);
-    // Listed as upcoming (today or later) until released; on its release day it may still be shown as today's release.
-    if (!released) assert.equal(listedToday, true, now);
-  });
+for (const releaseSource of ['tvmaze_exact', 'manual_override']) {
+  test(`${releaseSource} season premieres disappear from all filters at release`, () => withTZ('Europe/Paris', () => {
+    const r = release({ number: 1, seasonPremiere: true, airDate: '2026-12-06', releaseAt: '2026-12-07T02:00:00.000Z', releaseSource });
+    const at = Date.parse(r.releaseAt);
+    for (const offset of [-1000, 0, 1000, 15 * 3_600_000 + 4 * 60_000]) {
+      const now = new Date(at + offset);
+      const events = groupReleaseEvents([r], now);
+      assert.equal(isEpisodeReleased(r, now), offset >= 0);
+      for (const filter of calendarFilters) {
+        assert.equal(filterEvents(events, filter.id, now).length, offset < 0 ? 1 : 0, `${filter.label} at ${now.toISOString()}`);
+      }
+    }
+  }));
+}
+
+test('a grouped card retains only the episodes that are still upcoming', () => withTZ('Europe/Paris', () => {
+  const premiere = release({ number: 1, seasonPremiere: true, releaseAt: '2026-11-25T02:00:00.000Z', releaseSource: 'manual_override' });
+  const followup = release({ number: 2, releaseAt: '2026-11-25T03:00:00.000Z', releaseSource: 'tvmaze_exact' });
+  const releases = [premiere, followup];
+  assert.deepEqual(groupReleaseEvents(releases, new Date('2026-11-25T01:59:59Z'))[0].episodes, releases);
+  const now = new Date(premiere.releaseAt);
+  const events = groupReleaseEvents(releases, now);
+  assert.deepEqual(events[0].episodes, [followup]);
+  assert.equal(events[0].timestamp, followup.releaseAt);
+  assert.equal(events[0].manual, false);
+  assert.deepEqual(filterEvents(events, 'premieres', now), []);
+  assert.deepEqual(groupReleaseEvents(releases, new Date(followup.releaseAt)), []);
+}));
+
+test('an unverified provider air time keeps the existing local day cutoff', () => withTZ('Europe/Paris', () => {
+  const r = release({ airTimestamp: '2026-11-25T02:00:00.000Z' });
+  assert.equal(groupReleaseEvents([r], new Date('2026-11-25T17:00:00Z')).length, 1);
+  assert.deepEqual(groupReleaseEvents([r], new Date('2026-11-25T23:00:00Z')), []);
+}));
+
+for (const [tz, airDate, at, dayStart, nextMidnight, hoursInDay] of [
+  ['Europe/Paris', '2026-03-29', '2026-03-29T01:00:00Z', '2026-03-28T23:00:00Z', '2026-03-29T22:00:00Z', 23],
+  ['America/New_York', '2026-11-01', '2026-11-01T06:00:00Z', '2026-11-01T04:00:00Z', '2026-11-02T05:00:00Z', 25],
+]) {
+  test(`verified release and local midnight across the DST transition in ${tz}`, () => withTZ(tz, () => {
+    const r = release({ airDate, releaseAt: at, releaseSource: 'tvmaze_exact' });
+    const before = new Date(Date.parse(at) - 1000);
+    assert.equal(releaseDay(r), airDate);
+    assert.equal(groupReleaseEvents([r], before).length, 1);
+    assert.equal(nextCalendarUpdate([r], before), Date.parse(at));
+    assert.deepEqual(groupReleaseEvents([r], new Date(at)), []);
+    assert.equal(nextCalendarUpdate([r], new Date(at)), Date.parse(nextMidnight));
+    assert.equal(nextCalendarUpdate([], new Date(dayStart)) - Date.parse(dayStart), hoursInDay * 3_600_000);
+  }));
+}
+
+test('the calendar clock updates at releases and catches up on PWA resume', t => {
+  const at = Date.parse('2026-12-07T02:00:00.000Z');
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: at - 1000 });
+  const browser = Object.assign(new EventTarget(), { setTimeout, clearTimeout });
+  const page = Object.assign(new EventTarget(), { visibilityState: 'visible' });
+  const releases = [0, 2000, 4000, 5000].map(offset => release({
+    airDate: '2026-12-07', releaseAt: new Date(at + offset).toISOString(), releaseSource: 'tvmaze_exact',
+  }));
+  const updates = [];
+  const stop = watchCalendarClock(releases, now => {
+    updates.push([now.getTime(), groupReleaseEvents(releases, now).flatMap(event => event.episodes).length]);
+  }, browser, page);
+  try {
+    assert.deepEqual(updates, [[at - 1000, 4]]);
+    t.mock.timers.tick(1000);
+    assert.deepEqual(updates.at(-1), [at, 3]);
+    page.visibilityState = 'hidden';
+    page.dispatchEvent(new Event('visibilitychange'));
+    t.mock.timers.tick(3000);
+    assert.equal(updates.length, 2, 'no calendar work while hidden');
+    page.visibilityState = 'visible';
+    page.dispatchEvent(new Event('visibilitychange'));
+    assert.deepEqual(updates.at(-1), [at + 3000, 2]);
+    t.mock.timers.tick(1000);
+    assert.deepEqual(updates.at(-1), [at + 4000, 1]);
+    t.mock.timers.setTime(at + 6000);
+    browser.dispatchEvent(new Event('pageshow'));
+    assert.deepEqual(updates.at(-1), [at + 6000, 0]);
+  } finally {
+    stop();
+  }
+  page.dispatchEvent(new Event('visibilitychange'));
+  browser.dispatchEvent(new Event('pageshow'));
+  assert.equal(updates.length, 5, 'cleanup detaches resume listeners');
 });

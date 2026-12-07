@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ApiService, ShowService } from "@/services";
 import { readUpcomingCache, writeUpcomingCache } from "@/lib/upcoming-cache";
-import type { UpcomingSchedule } from "@/services/show.service";
+import { watchCalendarClock } from "@/lib/upcoming-clock";
+import type { UpcomingRelease, UpcomingSchedule } from "@/services/show.service";
 
 const BUILD_RETRY_MS = 5_000;
 const BUILD_MAX_ATTEMPTS = 60;
@@ -48,13 +49,10 @@ export function useUpcomingSchedule() {
   }, [load]);
   return { schedule, cached, building, loading, refreshing, error, refresh: () => load(true) };
 }
-export function useNow() {
+const emptyReleases: readonly UpcomingRelease[] = [];
+
+export function useNow(releases: readonly UpcomingRelease[] = emptyReleases) {
   const [now, setNow] = useState(() => new Date());
-  useEffect(() => {
-    const tick = window.setInterval(() => setNow(new Date()), 60_000);
-    const onVisible = () => { if (document.visibilityState === "visible") setNow(new Date()); };
-    document.addEventListener("visibilitychange", onVisible);
-    return () => { window.clearInterval(tick); document.removeEventListener("visibilitychange", onVisible); };
-  }, []);
+  useLayoutEffect(() => watchCalendarClock(releases, setNow), [releases]);
   return now;
 }
