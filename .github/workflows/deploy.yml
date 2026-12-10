@@ -46,7 +46,8 @@ jobs:
 
     - uses: actions/setup-node@v4
       with:
-        node-version: 22
+        # Same Node release as the production image (dockerfile), so tests run on the production runtime.
+        node-version: 24.24.0
     - name: Install pinned package manager
       # Must match the dockerfile. Stay on major 10 (see docs/dependency-security.md).
       run: npm install --global pnpm@10.34.9

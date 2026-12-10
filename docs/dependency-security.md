@@ -92,7 +92,8 @@ built frontend. It has **no npm, npx, pnpm, Yarn or corepack**. They are only ne
 Upstream fixes reach them late: in December 2026, no npm release and no pnpm 10 or 11 release bundled `tar` >= 8.0.0,
 which almost all of that month's node-tar advisories require. Leaving the tools out of the runtime image removes them
 whatever their release schedule. In December 2026 this cut Trivy's findings for the image from 130 HIGH/CRITICAL to
-31 (the rest are base-image OS packages; see below) and the image size from 221 MB to 151 MB.
+31 and the image size from 221 MB to 151 MB. The base-image move to Node 24 (see "Node base image") then removed the
+remaining 31.
 
 **How the app starts without pnpm.** The CMD runs the same two steps that `pnpm prisma migrate deploy && pnpm start`
 ran, using `node` directly:
@@ -131,9 +132,52 @@ build-stage image, or locally, instead.
   mutable action tag) and writes the HIGH/CRITICAL findings to the job summary. It is **report only**: it never fails
   the job, has no secrets, and uploads nothing.
 
-**Base image.** Trivy's remaining findings are Alpine 3.22.2 OS packages of `node:25.1.0-alpine3.22` (OpenSSL, zlib,
-musl, busybox), and Node 25 itself reached end of life on 2026-06-01. Updating the base image is a separate,
-deliberate change, because it changes the Node runtime. Check the Trivy summary in CI when you plan it.
+## Node base image
+
+Cinetra runs on **Node 24 LTS** ("Krypton", supported until 2028-04-30) on **Alpine 3.24**:
+`node:24.24.0-alpine3.24`, pinned by tag and multi-arch digest in both `FROM` lines of the `dockerfile`. CI's test job
+uses the same Node release (`setup-node` with `node-version: 24.24.0`), so tests run on the production runtime.
+
+**Choosing a version.** Use the newest Node 24 release whose image tag was pushed at least 14 days ago, prefer the
+newest Alpine variant, and update the tag, the digest and CI's `node-version` together. Get the digest with:
+
+```bash
+docker buildx imagetools inspect node:<version>-alpine3.24 --format '{{json .Manifest.Digest}}'
+```
+
+Stay on an LTS line. Odd majors (such as 25) are short-lived; Node 25 reached end of life on 2026-06-01. Native modules
+are unaffected by Node upgrades: bcrypt uses N-API prebuilds, and Prisma's engines are separate binaries linked against
+the system OpenSSL.
+
+**Security-release exception.** A Node security release can be adopted before it is 14 days old, with explicit
+approval, after these checks:
+
+1. Read the official advisory and release notes.
+2. Confirm that the Docker Hub tag digest matches the multi-arch index.
+3. Check the image's provenance attestation: it must be built by `docker-library` from a verified `nodejs/docker-node`
+   commit.
+4. Verify that the `node` binary in the image is byte-identical to the official `linux-x64-musl` release, whose
+   `SHASUMS256` is GPG-signed by a Node.js release key.
+5. Run the full regression, smoke, Trivy and secret checks.
+
+**Node 24.24.0 was adopted under this exception on 2026-12-10, one day after release.** It is the 2026-12-09 security
+release, with 16 CVEs, 4 of them high: TLS renegotiation with client certificates, IPv6 SAN matching, HTTP/2
+`respondWithFD`, and PEM `Proc-Type` parsing. The checks found:
+
+- The image (`sha256:0a86784c…`) was built by `docker-library` from `nodejs/docker-node@b2c4882`, a verified commit.
+- The binary's SHA-256 (`4b59b8e3…`) matches the GPG-verified official tarball.
+- No regressions have been reported against it.
+
+**OS security updates.** The runtime stage runs `apk upgrade --no-cache`, which installs the Alpine 3.24 security
+updates published since the Node image was built (stable-branch fixes with the same ABI). The Trivy summary in CI shows
+whether anything is left. When Alpine fixes a package, the next build picks the fix up without waiting for a new Node
+image.
+
+**December 2026 migration (Node 25.1.0 / Alpine 3.22 → Node 24.24.0 / Alpine 3.24).** Trivy went from 131 findings
+(2 CRITICAL, 29 HIGH) to **0**, with no secrets found. Without `apk upgrade`, busybox and OpenSSL would leave 7 HIGH
+findings. The image grew from 151.5 MB to 160.3 MB: Node 24's binary is about 5 MB larger, and the upgraded OS
+packages add a layer. Startup and stop times didn't change. `/backend` is byte-identical (app, generated Prisma client,
+migrations, native modules, frontend bundle).
 
 ## Dependabot emails versus alerts
 

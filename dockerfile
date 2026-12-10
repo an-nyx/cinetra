@@ -1,4 +1,8 @@
-FROM node:25.1.0-alpine3.22 AS node-pnpm
+# Node 24 LTS ("Krypton", supported until 2028-04-30) on Alpine 3.24. Both FROM lines must name
+# the same image, pinned by tag and multi-arch digest. Only move to a release (and image push)
+# that is at least 14 days old, except for an approved security release; 24.24.0 is one
+# (see docs/dependency-security.md, "Node base image").
+FROM node:24.24.0-alpine3.24@sha256:0a86784c21bbebb1d901d01fcfb06659da580c0d7e81a712d93e4fa2fb3a89f0 AS node-pnpm
 
 # Pinned pnpm, kept on major 10: the unpinned get.pnpm.io script started installing pnpm 12,
 # which puts the binary in $PNPM_HOME/bin and broke `pnpm` on PATH. Must match CI.
@@ -41,11 +45,14 @@ RUN pnpm build
 # install and build, and they bundle their own copies of node-tar that Dependabot cannot see.
 # The app, Prisma's CLI and engines, and native modules all run with plain `node`.
 # See docs/dependency-security.md ("Runtime image").
-FROM node:25.1.0-alpine3.22
+FROM node:24.24.0-alpine3.24@sha256:0a86784c21bbebb1d901d01fcfb06659da580c0d7e81a712d93e4fa2fb3a89f0
 
+# `apk upgrade` applies the Alpine 3.24 security updates published since the base image was built
+# (stable-branch fixes only, same ABI), so OS fixes don't wait for a new Node image.
 RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
       /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \
       /usr/local/bin/yarn /usr/local/bin/yarnpkg /opt/yarn-v* \
+  && apk upgrade --no-cache \
   && apk add --no-cache tini~=0.19
 
 # Signals: `sh -c` execs the last command, so without an init the app would be PID 1, and Node
