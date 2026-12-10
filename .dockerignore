@@ -2,4 +2,12 @@ backend/node_modules/
 backend/dist/
 frontend/node_modules/
 frontend/dist/
-*.env
+
+# Local environment files hold secrets and must never reach the build context, in any directory:
+# .env, .env.local, .env.production, prod.env, ... (Coolify passes runtime variables to the container instead.)
+**/.env
+**/.env.*
+**/*.env
+# The committed, secret-free templates stay available.
+!**/example.env
+!**/.env.example
