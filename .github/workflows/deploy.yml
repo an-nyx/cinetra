@@ -48,7 +48,8 @@ jobs:
       with:
         node-version: 22
     - name: Install pinned package manager
-      run: npm install --global pnpm@10.18.3
+      # Must match the dockerfile. Stay on major 10 (see docs/dependency-security.md).
+      run: npm install --global pnpm@10.34.9
     - name: Verify status safeguards and Web Push against isolated databases
       working-directory: backend
       env:
@@ -130,9 +131,51 @@ jobs:
         test "$(curl -s -o /dev/null -w '%{http_code}' -H 'content-type: application/json' -d '{"email":"ci@example.test","password":"x"}' http://127.0.0.1:3999/api/v1/auth/login)" = 401
         docker exec cinetra-ci node -e "require('bcrypt'); console.log('native modules load')"
         echo "Image builds, migrates a fresh database, serves the UI and answers the API."
+    - name: Check the runtime image hardening (no package managers, prompt SIGTERM stop)
+      run: |
+        set -eu
+        # npm, npx, pnpm, Yarn and corepack must be absent, and so must the node-tar copies they bundle.
+        docker exec cinetra-ci sh -c '
+          for c in npm npx pnpm pnpx yarn yarnpkg corepack; do
+            if command -v "$c" >/dev/null 2>&1; then echo "unexpected package manager: $c"; exit 1; fi
+          done
+          bundled=$(find /usr/local /opt -path "*/node_modules/tar/package.json" 2>/dev/null)
+          if [ -n "$bundled" ]; then echo "unexpected bundled node-tar: $bundled"; exit 1; fi
+          echo "no package managers and no bundled node-tar in the runtime image"'
+        # tini forwards SIGTERM, so a stop must not wait for the SIGKILL timeout.
+        start=$(date +%s)
+        docker stop -t 20 cinetra-ci >/dev/null
+        took=$(( $(date +%s) - start ))
+        echo "docker stop took ${took}s"
+        test "$took" -lt 10
     - name: Container logs on failure
       if: failure()
       run: docker logs cinetra-ci 2>&1 | tail -60 || true
+    # Report only: never fails the job, so it cannot block a deploy. It runs without secrets (this
+    # job has none, and the workflow token is read-only) and uploads nothing; findings go to the
+    # job log and summary. The Trivy release is pinned by version and SHA-256, so the step doesn't
+    # depend on a mutable action tag (see GHSA-69fq-xp46-6x23).
+    - name: Security scan of the production image (Trivy, report only)
+      if: always()
+      continue-on-error: true
+      env:
+        TRIVY_VERSION: 0.76.2
+        TRIVY_SHA256: bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf
+      run: |
+        set -euo pipefail
+        cd "$RUNNER_TEMP"
+        curl -fsSL --retry 3 -o trivy.tar.gz \
+          "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+        echo "${TRIVY_SHA256}  trivy.tar.gz" | sha256sum -c -
+        tar -xzf trivy.tar.gz trivy
+        ./trivy image --scanners vuln --exit-code 0 --no-progress --table-mode detailed --format table cinetra:ci
+        {
+          echo "### Production image security scan (Trivy ${TRIVY_VERSION}, report only)"
+          echo '```'
+          ./trivy image --scanners vuln --exit-code 0 --no-progress --skip-db-update \
+            --severity CRITICAL,HIGH --table-mode detailed --format table cinetra:ci
+          echo '```'
+        } >> "$GITHUB_STEP_SUMMARY"
 
   deploy:
     name: Deploy to Coolify
