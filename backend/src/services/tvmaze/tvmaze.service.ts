@@ -61,9 +61,25 @@ async function loadSchedule(tvmazeId: number, trackCacheFailure = true): Promise
   } catch (error) { if (trackCacheFailure) failedRefresh.set(tvmazeId, Date.now()); throw error; }
 }
 
+// A fresh read (automatic status decisions) is shared with another fresh read of the same show that is in flight or
+// answered under 2 seconds ago: one evaluation reads the schedule twice in a row (identity check, then evidence).
+// Never cached beyond that, and a failed read is not shared.
+const FRESH_SHARE_MS = 2_000;
+const recentFresh = new Map<number, { answeredAt: number | null; value: Promise<CachedSchedule> }>();
+function freshSchedule(tvmazeId: number) {
+  const now = Date.now();
+  for (const [id, entry] of recentFresh) if (entry.answeredAt !== null && now - entry.answeredAt >= FRESH_SHARE_MS) recentFresh.delete(id);
+  const recent = recentFresh.get(tvmazeId);
+  if (recent) return recent.value;
+  const entry: { answeredAt: number | null; value: Promise<CachedSchedule> } = { answeredAt: null, value: loadSchedule(tvmazeId, false) };
+  recentFresh.set(tvmazeId, entry);
+  entry.value.then(() => { entry.answeredAt = Date.now(); }, () => { if (recentFresh.get(tvmazeId) === entry) recentFresh.delete(tvmazeId); });
+  return entry.value;
+}
+
 /** Cached show + episode list. Rejects only when TVMaze fails and no earlier copy exists. */
 export async function getSchedule(tvmazeId: number, fresh = false): Promise<CachedSchedule & { stale: boolean }> {
-  const value = fresh ? await loadSchedule(tvmazeId, false) : await scheduleCache.get(String(tvmazeId), () => loadSchedule(tvmazeId));
+  const value = fresh ? await freshSchedule(tvmazeId) : await scheduleCache.get(String(tvmazeId), () => loadSchedule(tvmazeId));
   return { ...value, stale: !fresh && failedRefresh.has(tvmazeId) };
 }
 
@@ -138,7 +154,7 @@ export function resolveIdentity(input: IdentityInput, fresh = false): Promise<Id
 export function resetTvmazeCachesForTests() {
   for (const key of scheduleCache.keys()) scheduleCache.delete(key);
   for (const key of identityCache.keys()) identityCache.delete(key);
-  failedRefresh.clear(); lastUpdatesCheck = Date.now();
+  failedRefresh.clear(); recentFresh.clear(); lastUpdatesCheck = Date.now();
 }
 
 export function tvmazeCacheStats() {

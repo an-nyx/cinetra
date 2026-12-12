@@ -1,5 +1,5 @@
 import { toast } from "sonner";
-import { T } from "@/i18n";
+import { T, phrase, useLanguage } from "@/i18n";
 import { useEffect, useState } from "react";
 import { ShowService } from "@/services";
 import {
@@ -31,6 +31,7 @@ export default function AddShowModal({
   shows,
   setShows,
 }: AddShowModalProps) {
+  const { language } = useLanguage();
   const [saving, setSaving] = useState(false);
   const [searchTerm, setSearch] = useState<string>("");
   const debouncedSearchTerm = useDebounce(searchTerm, 300);
@@ -61,12 +62,12 @@ export default function AddShowModal({
     ShowService.createShow({ name: show.name, overview: show.overview, posterURL: show.posterURL, tmdbId: show.id })
       .then((newShow) => {
         setShows([newShow, ...shows]);
-        toast.success("Added to library");
+        toast.success(phrase(language, "Added to library"));
         closeModal();
       })
       .catch((err) => {
         console.error(err);
-        toast.error(err.response?.status === 409 ? "Already in your library" : "Unable to add. Please try again.");
+        toast.error(phrase(language, err.response?.status === 409 ? "Already in your library" : "Unable to add. Please try again."));
       })
       .finally(() => {
         setSaving(false);

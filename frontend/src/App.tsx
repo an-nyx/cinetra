@@ -17,6 +17,7 @@ import WelcomePage from "./pages/welcome-page.tsx";
 import UpcomingPage from "./pages/upcoming-page.tsx";
 import { AuthProvider } from "./context/auth-context.tsx";
 import { ThemeProvider } from "./components/theme-provider.tsx";
+import AppToaster from "./components/app-toaster.tsx";
 import HomePage from "./pages/home-page.tsx";
 import StatsPage from "./pages/stats-page.tsx";
 import { LanguageProvider, T } from "./i18n";
@@ -83,6 +84,7 @@ const App: FC = () => {
         <RouterProvider router={router} />
       </AuthProvider>
       <CelebrationLayer />
+      <AppToaster />
     </ThemeProvider></LanguageProvider>
   );
 };

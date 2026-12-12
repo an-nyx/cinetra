@@ -88,6 +88,27 @@ async function main() {
   assert.equal((await service.getSchedule(46065)).stale, false);
   assert.ok(requests.every(r => !r.includes('schedule')), 'broadcast schedule feeds (which carry reruns) are never requested');
 
+  // Fresh reads (automatic status decisions): one request serves reads that overlap it or follow it within 2 seconds
+  // (identity check, then evidence); later reads and reads after a failure go to TVMaze again. The cache is untouched.
+  const freshCount = () => requests.filter(r => r.startsWith('/shows/1505?')).length;
+  service.resetTvmazeCachesForTests();
+  let freshBefore = freshCount();
+  const [a, b] = await Promise.all([service.getSchedule(1505, true), service.getSchedule(1505, true)]);
+  const c = await service.getSchedule(1505, true);
+  assert.equal(freshCount() - freshBefore, 1, 'overlapping and immediately following fresh reads share one request');
+  assert.deepEqual([a.stale, b.stale, c.stale, c.episodes.length], [false, false, false, 1]);
+  await new Promise(resolve => setTimeout(resolve, 2_100));
+  freshBefore = freshCount();
+  await service.getSchedule(1505, true);
+  assert.equal(freshCount() - freshBefore, 1, 'a fresh read 2 seconds after the answer asks TVMaze again');
+  service.resetTvmazeCachesForTests();
+  tvmazeDown = true;
+  await assert.rejects(service.getSchedule(1505, true));
+  tvmazeDown = false;
+  freshBefore = freshCount();
+  assert.equal((await service.getSchedule(1505, true)).episodes.length, 1, 'a failed fresh read is not shared');
+  assert.equal(freshCount() - freshBefore, 1);
+
   console.log('tvmaze service tests passed');
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });

@@ -113,6 +113,13 @@ async function main() {
   };
   const markSeason = (showId: string, season: number) => call('POST', `/show/${showId}/seasons/${season}/watched`);
   const row = (id: string) => prisma.show.findUniqueOrThrow({ where: { id } });
+  // A personal status save answers once the choice is committed; the automatic Watching <-> Completed check then runs
+  // in the background (2026-12-12). Steps that depend on its outcome wait for it, as the dialog's follow-up does.
+  const choose = async (id: string, status: 'watching' | 'completed' | 'dropped') => {
+    const response = await call('PUT', `/show/${id}`, { status, completed: status === 'completed' });
+    await queueStatusReconciliation(id, user.id);
+    return response;
+  };
   const summary = async (id: string) => (await call('GET', `/show/${id}/tracking`)).json;
   const providerChanged = (tmdbId: number) => { invalidateCatalog(tmdbId); resetTvmazeCachesForTests(); };
   const addShow = async (name: string, tmdbId: number, s: TmdbSeries, data: Record<string, unknown> = {}, tvmazeEpisodes: TvEpisode[] | null = tvFromTmdb(s)) => {
@@ -384,7 +391,7 @@ async function main() {
   assert.equal((await row(oldLegacy.id)).status, 'completed');
   assert.equal((await row(historical.id)).manualCompletedAt, null, 'existing records carry no manual baseline');
   // Changed on purpose (2026-11-25): a Completed chosen by hand persists despite earlier released gaps (section 7).
-  const manualResponse = await call('PUT', `/show/${historical.id}`, { status: 'completed', completed: true });
+  const manualResponse = await choose(historical.id, 'completed');
   assert.deepEqual([manualResponse.json.status, manualResponse.json.statusChange], ['completed', null], 'manual Completed is the user\'s choice');
   // The rest of this section exercises the existing rules on a Completed record without a manual baseline.
   await prisma.show.update({ where: { id: historical.id }, data: { status: 'completed', completed: true, manualCompletedAt: null } });
@@ -441,7 +448,7 @@ async function main() {
   const manualHistory = await historyOf(manualDone.id);
   const manualBefore = untouched(await row(manualDone.id));
   const chosenBefore = Date.now();
-  const chosen = await call('PUT', `/show/${manualDone.id}`, { status: 'completed', completed: true });
+  const chosen = await choose(manualDone.id, 'completed');
   assert.equal(chosen.status, 200);
   assert.deepEqual([chosen.json.status, chosen.json.completed, chosen.json.statusChange], ['completed', true, null], 'manual Completed persists with 4 released episodes unwatched');
   let m = await row(manualDone.id);
@@ -464,7 +471,7 @@ async function main() {
   assert.equal((await call('GET', '/show')).json.find((s: { id: string }) => s.id === manualDone.id).status, 'completed');
   assert.equal((await call('GET', '/show/tracking')).json.find((s: { showId: string }) => s.showId === manualDone.id)?.status, 'completed');
   // Re-pressing Completed or editing other fields keeps the original instant.
-  await call('PUT', `/show/${manualDone.id}`, { status: 'completed', completed: true });
+  await choose(manualDone.id, 'completed');
   await call('PUT', `/show/${manualDone.id}`, { favorite: false });
   assert.equal((await row(manualDone.id)).manualCompletedAt?.getTime(), chosenAt.getTime(), 're-pressing Completed keeps the first instant');
   const preview7 = (await statusPreview(user.id)).find(r => r.showId === manualDone.id)!;
@@ -492,14 +499,14 @@ async function main() {
   assert.deepEqual(untouched(m), beforeReopen);
   assert.equal(await historyOf(manualDone.id), historyBeforeReopen, 'reopening writes status fields only');
   // Back on Watching, ordinary rules apply again: choosing Completed by hand records a new instant.
-  await call('PUT', `/show/${manualDone.id}`, { status: 'completed', completed: true });
+  await choose(manualDone.id, 'completed');
   assert.ok(((await row(manualDone.id)).manualCompletedAt?.getTime() ?? 0) > chosenAt.getTime());
   assert.equal((await row(manualDone.id)).status, 'completed', 'S2E1 now predates the new choice');
 
   // 7d. A Completed chosen by hand on a show with no tracking at all: same rule, no permanent legacy flag.
   const untrackedSeries = series('Manual Untracked', 7701, { 1: episodes(3, -200) });
   const untracked = await addShow('Manual Untracked', 5701, untrackedSeries);
-  assert.equal((await call('PUT', `/show/${untracked.id}`, { status: 'completed', completed: true })).json.status, 'completed');
+  assert.equal((await choose(untracked.id, 'completed')).json.status, 'completed');
   m = await row(untracked.id);
   assert.deepEqual([m.statusAutomationProtected, m.manualCompletedAt instanceof Date], [false, true]);
   assert.equal((await mark(untracked.id, 1, 1, true)).json.statusChange, null, 'first tracking action keeps the choice');
@@ -510,8 +517,8 @@ async function main() {
   // 7e. Dropped stays Dropped: fully watched finished show, every trigger; and Completed -> Dropped clears the choice.
   const droppedSeries = series('Manual Dropped', 7702, { 1: episodes(3, -90) });
   const droppedShow = await addShow('Manual Dropped', 5702, droppedSeries);
-  assert.equal((await call('PUT', `/show/${droppedShow.id}`, { status: 'completed', completed: true })).json.status, 'completed');
-  const droppedResponse = await call('PUT', `/show/${droppedShow.id}`, { status: 'dropped', completed: false });
+  assert.equal((await choose(droppedShow.id, 'completed')).json.status, 'completed');
+  const droppedResponse = await choose(droppedShow.id, 'dropped');
   assert.deepEqual([droppedResponse.json.status, droppedResponse.json.statusChange], ['dropped', null]);
   m = await row(droppedShow.id);
   assert.deepEqual([m.status, m.completed, m.manualCompletedAt, m.completedMonitorFrom], ['dropped', false, null, null]);
@@ -523,17 +530,162 @@ async function main() {
   assert.equal((await statusPreview(user.id)).find(r => r.showId === droppedShow.id)!.retroactive, null);
 
   // 7f. Unchanged automatic behaviour: Watching on a finished, fully watched show completes it automatically (no
-  // manual baseline), the PUT reports why, and unwatching then reopens that automatic completion as before.
+  // manual baseline), and unwatching then reopens that automatic completion as before. Changed on purpose
+  // (2026-12-12): the PUT answers with the committed Watching at once and the completion follows in the background;
+  // the dialog learns about it from the reconciliation endpoint instead of waiting for TMDB and TVMaze.
   const autoSeries = series('Automatic', 7703, { 1: episodes(3, -90) });
   const autoShow = await addShow('Automatic', 5703, autoSeries, { status: 'dropped' });
   await markSeason(autoShow.id, 1);
   const toWatching = await call('PUT', `/show/${autoShow.id}`, { status: 'watching', completed: false });
-  assert.deepEqual([toWatching.json.status, toWatching.json.statusChange?.from, toWatching.json.statusChange?.to], ['completed', 'watching', 'completed'], 'automatic completion reported to the dialog');
+  assert.deepEqual([toWatching.json.status, toWatching.json.statusChange, toWatching.json.reconciliation], ['watching', null, 'pending'], 'the choice is answered once committed');
+  await queueStatusReconciliation(autoShow.id, user.id);
+  const followed = await call('GET', `/show/${autoShow.id}/status-reconciliation`);
+  assert.deepEqual([followed.json.pending, followed.json.show.status, followed.json.show.completed], [false, 'completed', true], 'automatic completion reported to the dialog');
   m = await row(autoShow.id);
   assert.deepEqual([m.status, m.manualCompletedAt, m.completedMonitorFrom instanceof Date], ['completed', null, true], 'automatic completions carry no manual baseline');
   assert.equal((await mark(autoShow.id, 1, 2, false)).json.statusChange?.to, 'watching', 'tracked gap still reopens an automatic completion');
   assert.equal((await mark(autoShow.id, 1, 2, true)).json.statusChange?.to, 'completed');
   console.log('✓ manual Completed persists through gaps, earlier releases and refreshes; only later verified releases reopen it; Dropped and automatic rules unchanged');
+
+  // 7g. Personal status saves never wait on providers (2026-12-12). With an 11-second TMDB the choice is committed and
+  // answered at once, with the confirmed summary the pages patch; the cached Upcoming is relabelled, not rebuilt; rapid
+  // switching stores the last choice; no episode, position, rating or history changes.
+  const speedSeries = series('Status Speed', 7704, { 1: episodes(6, -21) });   // weekly: released and upcoming episodes
+  const speed = await addShow('Status Speed', 5704, speedSeries, { status: 'watching' });
+  assert.equal((await mark(speed.id, 1, 1, true)).status, 200);
+  const { getUpcomingReleases, invalidateUpcoming } = await import('../src/services/episode-guide.service');
+  invalidateUpcoming(user.id);   // the test adds shows directly in the database
+  const readyUpcoming = async () => {
+    let value = await getUpcomingReleases(user.id);
+    for (let i = 0; i < 100 && (!('releases' in value) || value.refreshing); i++) { await new Promise(r => setTimeout(r, 100)); value = await getUpcomingReleases(user.id); }
+    assert.ok('releases' in value, 'Upcoming built'); return value;
+  };
+  const upcomingBefore = await readyUpcoming();
+  assert.ok(upcomingBefore.releases.some(r => r.showId === speed.id && r.showStatus === 'watching'), 'the test show is on Upcoming');
+  const speedBefore = untouched(await row(speed.id));
+  const speedHistory = await historyOf(speed.id);
+  const activityBefore = (await row(speed.id)).lastActivityAt.getTime();
+  providerDelay = 11_000;
+  invalidateCatalog(5704);   // a cold catalog must not make the save wait either (the summary is then null)
+  const timings: number[] = [];
+  for (const status of ['completed', 'dropped', 'watching', 'completed'] as const) {
+    const started = performance.now();
+    const saved = await call('PUT', `/show/${speed.id}`, { status, completed: status === 'completed' });
+    timings.push(performance.now() - started);
+    assert.equal(saved.status, 200);
+    assert.deepEqual([saved.json.status, saved.json.completed, saved.json.statusChange], [status, status === 'completed', null]);
+    assert.equal(saved.json.reconciliation, status === 'dropped' ? 'none' : 'pending', 'Dropped is never checked automatically');
+    assert.equal(saved.json.summary, null, 'no cached catalog: no summary, and no wait for TMDB');
+  }
+  assert.ok(Math.max(...timings) < 1000, `status saves waited ${timings.map(t => t.toFixed(0)).join('/')}ms`);
+  providerDelay = 0;
+  await queueStatusReconciliation(speed.id, user.id);
+  m = await row(speed.id);
+  assert.deepEqual([m.status, m.completed, m.manualCompletedAt instanceof Date, m.completedMonitorFrom?.getTime()], ['completed', true, true, m.manualCompletedAt?.getTime()], 'rapid switching stores the last choice with its manual baseline');
+  assert.ok(m.lastActivityAt.getTime() > activityBefore, 'a real status change is personal activity (Updated sorting)');
+  assert.deepEqual(untouched(m), speedBefore, 'saved position, favorite and metadata untouched');
+  assert.equal(await historyOf(speed.id), speedHistory, 'no episode marked watched or unwatched');
+  // With the catalog cached, the answer carries exactly the summary a fresh read returns (status-dependent fields too).
+  await call('GET', `/show/${speed.id}/tracking`);
+  const withSummary = await call('PUT', `/show/${speed.id}`, { status: 'dropped', completed: false });
+  assert.deepEqual(withSummary.json.summary, (await call('GET', `/show/${speed.id}/tracking`)).json, 'confirmed summary equals a fresh read');
+  assert.equal(withSummary.json.summary.status, 'dropped');
+  const upcomingAfter = await getUpcomingReleases(user.id);
+  assert.ok('releases' in upcomingAfter && !upcomingAfter.refreshing, 'Upcoming answered from cache, no rebuild');
+  if ('releases' in upcomingAfter) {
+    assert.equal(upcomingAfter.generatedAt, upcomingBefore.generatedAt, 'same schedule build');
+    assert.ok(upcomingAfter.releases.filter(r => r.showId === speed.id).every(r => r.showStatus === 'dropped'), 'relabelled in place');
+    assert.ok(upcomingAfter.releases.filter(r => r.showId !== speed.id).every(r => upcomingBefore.releases.some(b => b.showId === r.showId && b.showStatus === r.showStatus)), 'other shows unchanged');
+  }
+  // Other edits through the same route (name, poster, position) keep their previous behaviour (synchronous check, full
+  // Upcoming refresh).
+  const nameEdit = await call('PUT', `/show/${speed.id}`, { name: 'Status Speed' });
+  assert.deepEqual([nameEdit.json.name, 'reconciliation' in nameEdit.json], ['Status Speed', false]);
+  const rebuilt = await readyUpcoming();
+  assert.ok(rebuilt.releases.filter(r => r.showId === speed.id).every(r => r.showStatus === 'dropped'));
+  console.log(`✓ status saves with an 11s TMDB answered in ${timings.map(t => t.toFixed(0)).join('/')}ms; last choice stored; Upcoming relabelled in place; history untouched`);
+
+  // 7h. Favorites take the same immediate path; background checks can never overwrite a newer manual choice (other
+  // device, concurrent requests, reloads); a check lost in a restart is recovered by the monitor; checks are bounded.
+  const { statusReconciliationPending } = await import('../src/services/show-status.service');
+  const evaluations = { count: 0 };
+  const realGetShow = stubbed.getShow as (id: number) => Promise<unknown>;
+  stubbed.getShow = (id: number) => { evaluations.count++; return realGetShow(id); };
+  // Favorite: answered at once with an 11 s TMDB, no personal activity, Upcoming kept.
+  const favUpcoming = await readyUpcoming();
+  const favActivity = (await row(speed.id)).lastActivityAt.getTime();
+  providerDelay = 11_000;
+  const favStarted = performance.now();
+  const fav = await call('PUT', `/show/${speed.id}`, { favorite: false });
+  const favMs = performance.now() - favStarted;
+  providerDelay = 0;
+  assert.deepEqual([fav.status, fav.json.favorite, fav.json.status], [200, false, 'dropped']);
+  assert.ok(favMs < 1000, `favorite waited ${favMs}ms`);
+  assert.equal((await row(speed.id)).lastActivityAt.getTime(), favActivity, 'a favorite is not personal activity (Updated sorting)');
+  const favUpcomingAfter = await getUpcomingReleases(user.id);
+  assert.ok('releases' in favUpcomingAfter && favUpcomingAfter.generatedAt === favUpcoming.generatedAt, 'Upcoming not rebuilt for a favorite');
+  // A stale evaluation (made before a newer manual choice from another device) is rejected by compare-and-set.
+  const guardSeries = series('Guard', 7705, { 1: episodes(3, -90) });
+  const guard = await addShow('Guard', 5705, guardSeries, { status: 'dropped' });
+  await markSeason(guard.id, 1);
+  await choose(guard.id, 'dropped');
+  await prisma.show.update({ where: { id: guard.id }, data: { status: 'watching', completed: false } });
+  const guardRow = await row(guard.id);
+  const guardEvidence = await evaluateShow(guardRow, { fresh: true });
+  assert.deepEqual([guardEvidence?.transition?.from, guardEvidence?.transition?.to], ['watching', 'completed'], 'evaluated: would complete');
+  await call('PUT', `/show/${guard.id}`, { status: 'dropped', completed: false });   // device B, newer manual choice
+  assert.equal(await applyTransition(guardRow, guardEvidence!.transition!, new Date(), guardEvidence!), false);
+  assert.deepEqual(statusOf(await row(guard.id)), ['dropped', false], 'Dropped stays: the stale automatic completion is refused');
+  await prisma.show.update({ where: { id: guard.id }, data: { status: 'watching', completed: false } });
+  const guardRow2 = await row(guard.id);
+  const guardEvidence2 = await evaluateShow(guardRow2, { fresh: true });
+  const manualChoice = await call('PUT', `/show/${guard.id}`, { status: 'completed', completed: true });
+  const chosenInstant = (await row(guard.id)).manualCompletedAt;
+  assert.ok(chosenInstant instanceof Date && manualChoice.json.status === 'completed');
+  assert.equal(await applyTransition(guardRow2, guardEvidence2!.transition!, new Date(), guardEvidence2!), false);
+  await queueStatusReconciliation(guard.id, user.id);
+  m = await row(guard.id);
+  assert.deepEqual([m.status, m.manualCompletedAt?.getTime()], ['completed', chosenInstant.getTime()], 'the manual Completed instant is never replaced by an automatic completion');
+  // A check still running when another device chooses Dropped: the later manual choice wins.
+  await choose(guard.id, 'dropped');
+  providerDelay = 1500;
+  await call('PUT', `/show/${guard.id}`, { status: 'watching', completed: false });
+  assert.equal(statusReconciliationPending(guard.id, user.id), true);
+  await call('PUT', `/show/${guard.id}`, { status: 'dropped', completed: false });
+  await queueStatusReconciliation(guard.id, user.id);
+  providerDelay = 0;
+  assert.deepEqual(statusOf(await row(guard.id)), ['dropped', false], 'running check loses to the newer manual Dropped');
+  // Concurrent requests with racing background work and the monitor: the final state is the last manual choice.
+  const concurrent = await Promise.all((['watching', 'completed', 'dropped', 'watching', 'dropped'] as const).map((status, i) => new Promise(r => setTimeout(r, i * 15)).then(() => call('PUT', `/show/${guard.id}`, { status, completed: status === 'completed' }))));
+  assert.ok(concurrent.every(r => r.status === 200));
+  await Promise.all([queueStatusReconciliation(guard.id, user.id), runShowStatusMonitor(new Date())]);
+  assert.deepEqual(statusOf(await row(guard.id)), ['dropped', false], 'Dropped is never changed automatically');
+  // Server restart: a committed Watching whose queued check was lost (no job after restart). The page's follow-up ends
+  // (pending false) and the periodic monitor recovers the automatic completion with the same rules.
+  const guardHistory = await historyOf(guard.id);
+  const guardBefore = untouched(await row(guard.id));
+  await prisma.show.update({ where: { id: guard.id }, data: { status: 'watching', completed: false, manualCompletedAt: null, completedMonitorFrom: null } });
+  const afterRestart = await call('GET', `/show/${guard.id}/status-reconciliation`);
+  assert.deepEqual([afterRestart.json.pending, afterRestart.json.show.status], [false, 'watching']);
+  report = await runShowStatusMonitor(new Date());
+  m = await row(guard.id);
+  assert.deepEqual([m.status, m.manualCompletedAt, m.completedMonitorFrom instanceof Date], ['completed', null, true], 'recovered by the monitor as an automatic completion');
+  assert.deepEqual(untouched(m), guardBefore); assert.equal(await historyOf(guard.id), guardHistory, 'recovery writes status fields only');
+  // Bounded: 8 rapid status saves start at most 2 provider evaluations (one running, one coalesced rerun); Dropped none.
+  await choose(guard.id, 'watching');
+  providerDelay = 1000;
+  evaluations.count = 0;
+  for (const status of ['completed', 'watching', 'completed', 'watching', 'completed', 'watching', 'completed', 'watching'] as const) await call('PUT', `/show/${guard.id}`, { status, completed: status === 'completed' });
+  await queueStatusReconciliation(guard.id, user.id);
+  const rapidEvaluations = evaluations.count;
+  evaluations.count = 0;
+  await call('PUT', `/show/${guard.id}`, { status: 'dropped', completed: false });
+  await queueStatusReconciliation(guard.id, user.id);
+  providerDelay = 0;
+  assert.ok(rapidEvaluations <= 2, `8 rapid saves ran ${rapidEvaluations} evaluations`);
+  assert.equal(evaluations.count, 0, 'Dropped starts no provider evaluation');
+  stubbed.getShow = realGetShow;
+  console.log(`✓ favorite answered in ${favMs.toFixed(0)}ms without activity; stale checks refused (Dropped, manual Completed instant kept); restart recovered by the monitor; 8 rapid saves -> ${rapidEvaluations} evaluations (was 8)`);
 
   server.close();
   await prisma.$executeRawUnsafe('TRUNCATE "EpisodeUnwatch", "EpisodeWatch", "Show", "User" CASCADE');
