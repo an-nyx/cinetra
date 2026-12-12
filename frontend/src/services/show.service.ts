@@ -142,10 +142,15 @@ class ShowServiceClass extends ApiService {
     return (await this.updateShowWithStatus(id, data)).show;
   }
 
-  /** The saved show plus any automatic status change the server made right after this edit (null when none). */
-  async updateShowWithStatus(id: string, data: UpdateShowData): Promise<{ show: ShowType; statusChange: StatusChange | null }> {
-    const { statusChange = null, ...show } = (await this.put<ShowType & { statusChange?: StatusChange | null }>(`/show/${id}`, data)).data;
-    return { show, statusChange };
+  /**
+   * The saved show plus any automatic status change the server made right after this edit (null when none).
+   * A personal status change (status/completed only) is answered as soon as it is committed: `summary` is the confirmed
+   * tracking summary (null when the server had no cached episode data) and `reconciliation` says whether the automatic
+   * Watching <-> Completed check is still running in the background (follow it with getReconciliation).
+   */
+  async updateShowWithStatus(id: string, data: UpdateShowData): Promise<{ show: ShowType; statusChange: StatusChange | null; summary: TrackingSummary | null; reconciliation: 'pending' | 'none' }> {
+    const { statusChange = null, summary = null, reconciliation = 'none', ...show } = (await this.put<ShowType & { statusChange?: StatusChange | null; summary?: TrackingSummary | null; reconciliation?: 'pending' | 'none' }>(`/show/${id}`, data)).data;
+    return { show, statusChange, summary, reconciliation };
   }
 
   async deleteShow(id: string): Promise<void> {
@@ -200,8 +205,7 @@ class ShowServiceClass extends ApiService {
   }
 
   async toggleFavorite(id: string, favorite: boolean): Promise<ShowType> {
-    const response = await this.put<ShowType>(`/show/${id}`, { favorite });
-    return response.data;
+    return (await this.updateShowWithStatus(id, { favorite })).show;
   }
 
   async toggleCompleted(id: string, completed: boolean): Promise<ShowType> {

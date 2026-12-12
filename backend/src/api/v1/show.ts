@@ -1,7 +1,8 @@
 import { Router, Request, Response } from "express";
 import { showModule } from '../../modules/show';
 import { CreateShowDto, UpdateShowDto } from '../../modules/show/model/show.entity';
-import { getEpisodeGuide, getTrackingSummary, getLibraryTracking, getUpcomingReleases, setEpisodeWatched, setSeasonWatched, importLegacyProgress, EpisodeGuideError, invalidateUpcoming, previewRematch, applyRematch, RematchConflictError } from '../../services/episode-guide.service';
+import { getEpisodeGuide, getTrackingSummary, getLibraryTracking, getUpcomingReleases, setEpisodeWatched, setSeasonWatched, importLegacyProgress, EpisodeGuideError, invalidateUpcoming, patchUpcomingShowStatus, cachedTrackingSummary, previewRematch, applyRematch, RematchConflictError } from '../../services/episode-guide.service';
+import { libraryStatusTarget } from '../../services/show-status-library.model';
 
 import { TMDBApiService } from "../../services/tmdb/tmdb-api.service";
 import { automaticStatusWritesEnabled, reconcileAfterAction, statusPreview, queueStatusReconciliation, statusReconciliationPending } from "../../services/show-status.service";
@@ -12,7 +13,8 @@ const tmdb = new TMDBApiService();
 // Adding, editing or removing a show can change the schedule: refresh Upcoming (in the background) after success.
 router.use((req, res, next) => {
   if ((req.method === 'POST' && req.path === '/') || ((req.method === 'PUT' || req.method === 'DELETE') && /^\/[^/]+(\/tmdb-match)?$/.test(req.path))) {
-    res.on('finish', () => { if (res.statusCode < 400) invalidateUpcoming(req.user.id); });
+    // Personal status and favorite edits keep the cached schedule (relabelled in place, see PUT /:id) instead of rebuilding it.
+    res.on('finish', () => { if (res.statusCode < 400 && !res.locals.upcomingKept) invalidateUpcoming(req.user.id); });
   }
   next();
 });
@@ -198,10 +200,28 @@ router.put("/:id", async (req: Request<{id: string}, {}, UpdateShowDto>, res: Re
     ...(showData.status !== undefined ? { status: showData.status } : {}),
   };
   if (allowed.name === '' || !Object.keys(allowed).length) { res.status(400).json({ message: 'Invalid show update' }); return; }
+  const started = performance.now();
   try {
   const result = await showModule.Commands.UpdateCommand.execute(showId, allowed, req.user.id);
   
-  if (!result) {
+  if (result && Object.keys(allowed).every(key => key === 'status' || key === 'completed' || key === 'favorite')) {
+    // Personal status (Watching / Completed / Dropped) and favorite: answer as soon as the edit is committed. The
+    // automatic Watching <-> Completed check reads TMDB and the rate-limited TVMaze API, so it runs in the background
+    // through the same per-show queue as episode saves (compare-and-set: a newer manual edit always wins), and the client
+    // follows it through GET /:id/status-reconciliation. The summary comes from the cached catalog, so nothing here waits
+    // on a provider. A favorite changes neither progress nor the schedule.
+    const show = await showModule.Queries.GetByIdQuery.execute(showId, req.user.id);
+    if (!show) { res.status(404).json({ message: "Show not found or you don't have permission to update it" }); return; }
+    const statusEdit = 'status' in allowed || 'completed' in allowed;
+    const summary = statusEdit ? await cachedTrackingSummary(showId, req.user.id).catch(() => null) : null;
+    const reconciling = automaticStatusWritesEnabled() && !!libraryStatusTarget(show);
+    if (reconciling) void queueStatusReconciliation(showId, req.user.id);
+    if (statusEdit) patchUpcomingShowStatus(req.user.id, showId, show.status || (show.completed ? 'completed' : null));
+    res.locals.upcomingKept = true;
+    res.setHeader('Server-Timing', `status-save;dur=${(performance.now() - started).toFixed(1)}`);
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(200).json({ ...show, statusChange: null, reconciliation: reconciling ? 'pending' : 'none', summary });
+  } else if (!result) {
     res.status(404).json({ message: "Show not found or you don't have permission to update it" });
   } else {
     // Report any automatic change the rules made right after this edit, so the dialog can say why the status moved.

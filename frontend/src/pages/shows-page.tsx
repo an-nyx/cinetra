@@ -112,7 +112,7 @@ export default function ShowsPage() {
     try { saved = await ShowService.setEpisodeWatched(item.showId, item.nextEpisode.season, item.nextEpisode.number, true); }
     catch {
       setTracking(previous);
-      toast.error('Could not save episode. Your change was undone. Reload and try again.');
+      toast.error(phrase(language, 'Could not save episode. Your change was undone. Reload and try again.'));
       nextPending.current = false;
       return;
     }

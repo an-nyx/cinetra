@@ -36,9 +36,10 @@ export async function evaluateShow(show: ShowRow, options: { now?: Date; fresh?:
   const now = options.now ?? new Date();
   const status = effectiveStatus(show);
   if (!isManaged(status) || !show.tmdbId) return null;
-  let state: Awaited<ReturnType<typeof trackingState>>;
-  try { state = await trackingState(show, options.fresh); } catch { return null; }
-  const tvmaze = await tvmazeEvidence(show, options.fresh);
+  // The TMDB catalog and TVMaze's verified schedule are independent reads: load them side by side.
+  const [loaded, tvmaze] = await Promise.all([trackingState(show, options.fresh).then(value => ({ value }), () => null), tvmazeEvidence(show, options.fresh)]);
+  if (!loaded) return null;
+  const state = loaded.value;
   const catalog = { seasons: state.catalog.seasons, nextEpisode: state.catalog.meta?.nextEpisode ?? null };
   const completion = verifyCompletion({ episodes: state.episodes, catalog, progressReliable: state.progress.progressReliable, tvmaze, today: state.today, now });
   const coverage = verifiedCoverage({ episodes: state.episodes, tvmaze, today: state.today, now });

@@ -329,6 +329,28 @@ export function invalidateUpcoming(userId: string) {
   upcomingCache.delete(userId);
 }
 
+/**
+ * A personal status change does not change any schedule, only the status label Upcoming carries for that show:
+ * relabel the cached schedule in place instead of rebuilding the whole library. When a rebuild is already running
+ * (it may have read the old status), the cache is invalidated as before.
+ */
+export function patchUpcomingShowStatus(userId: string, showId: string, status: string | null) {
+  const relabel = <T extends { showId: string; showStatus: string | null }>(rows: T[]) => rows.map(row => row.showId === showId ? { ...row, showStatus: status } : row);
+  if (!upcomingCache.update(userId, value => ({ ...value, releases: relabel(value.releases), returningTba: relabel(value.returningTba) }))) invalidateUpcoming(userId);
+}
+
+/**
+ * The tracking summary right after a personal status change, from the committed row and the cached catalog: database
+ * reads only, never a provider call. Null when the catalog is not cached (the client then reads it normally).
+ */
+export async function cachedTrackingSummary(showId: string, userId: string) {
+  const show = await prisma.show.findFirst({ where: { id: showId, userId } });
+  const catalog = show?.tmdbId ? catalogCache.peek(`tmdb:${show.tmdbId}`) : undefined;
+  if (!show || !catalog) return null;
+  const [watches, unwatches] = await Promise.all([prisma.episodeWatch.findMany({ where: { showId }, select: { season: true, episode: true, watchedAt: true } }), unwatchesOf(showId)]);
+  return buildTrackingSummary(show, catalog, null, watches, now(), null, unwatches);
+}
+
 let warmup: { state: 'idle' | 'running' | 'done' | 'failed'; startedAt?: string; finishedAt?: string; catalogs?: number; users?: number } = { state: 'idle' };
 /**
  * Fill the caches in the background after the server starts, so the first visitor after a deploy does not wait for

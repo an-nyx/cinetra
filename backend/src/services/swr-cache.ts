@@ -54,6 +54,16 @@ export class SWRCache<V> {
   /** Keys that currently hold a value. */
   keys() { return [...this.entries.entries()].filter(([, e]) => e.hasValue).map(([key]) => key); }
   delete(key: string) { this.entries.delete(key); }
+  /**
+   * Replace a cached value in place, keeping its freshness. False (and nothing changes) when there is no value or a
+   * load is in flight: that load may have read older data, so the caller should `delete` instead.
+   */
+  update(key: string, change: (value: V) => V) {
+    const entry = this.entries.get(key);
+    if (!entry?.hasValue || entry.pending) return false;
+    entry.value = change(entry.value as V);
+    return true;
+  }
   /** Mark as stale: the next get returns the current value at once and refreshes it in the background. */
   expire(key: string) { const entry = this.entries.get(key); if (entry) entry.freshUntil = 0; }
   get size() { return [...this.entries.values()].filter(e => e.hasValue).length; }

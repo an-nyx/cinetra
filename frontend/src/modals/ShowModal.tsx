@@ -17,6 +17,7 @@ import SeasonTabs from "@/components/season-tabs";
 import ProgressPoster from "@/components/progress-poster";
 
 import { createWatchMutation } from "@/lib/optimistic-watch.mjs";
+import { createStatusMutation, effectiveStatus, type PersonalStatusChoice } from "@/lib/status-mutation.mjs";
 import { optimisticSummary, publishConfirmedSummary, trackingTick } from "@/lib/tracking-sync";
 import { isEpisodeReleased } from "@/lib/release";
 import { celebrateWatch, celebrationAnchor } from "@/lib/celebration";
@@ -52,6 +53,7 @@ export default function ShowModal({ selectedShow, closeModal, shows, setShows, i
   const [editingMatch, setEditingMatch] = useState(false);
   const [matchNotice, setMatchNotice] = useState("");
   const [statusNotice, setStatusNotice] = useState<StatusChange | null>(null);
+  const [statusError, setStatusError] = useState<{ showId: string; message: string } | null>(null);
 
   const watchMutation = useRef(createWatchMutation());
   const currentShow = useRef(selectedShow);
@@ -156,6 +158,73 @@ export default function ShowModal({ selectedShow, closeModal, shows, setShows, i
 
   useEffect(() => { setEditingMatch(!!selectedShow && initialEditMatch); setMatchNotice(""); }, [selectedShow, initialEditMatch]);
 
+  // Personal status. One controller per show for the page's lifetime: a save still in flight when the dialog closes or
+  // switches show keeps the page's list, Home and the cards right (confirmed or rolled back); only the dialog's own
+  // state (summary, notices) is skipped for a show that is no longer open.
+  type StatusSave = Awaited<ReturnType<typeof ShowService.updateShowWithStatus>> & { started: number; watchVersion: number };
+  type StatusMutation = ReturnType<typeof createStatusMutation<StatusSave>>;
+  const statusMutations = useRef(new Map<string, StatusMutation>());
+  const statusFollow = useRef(new Map<string, number>());
+  const statusMutationFor = (id: string, current: ShowType | undefined) => {
+    const existing = statusMutations.current.get(id);
+    if (existing) return existing;
+    const isOpen = () => currentShow.current === id;
+    // The automatic check queued by the save: poll its (database-only) state until it ends. Only a real automatic
+    // change updates anything; a newer choice for this show makes the follow-up stale.
+    const follow = (baseline: ShowType) => {
+      const ticket = (statusFollow.current.get(id) ?? 0) + 1;
+      statusFollow.current.set(id, ticket);
+      const stale = () => statusFollow.current.get(id) !== ticket || mutation.pending;
+      const poll = async (attempt: number): Promise<void> => {
+        await new Promise(resolve => window.setTimeout(resolve, attempt === 0 ? 600 : 1000));
+        if (stale()) return;
+        const result = await ShowService.getReconciliation(id);
+        if (stale()) return;
+        if (result.pending) { if (attempt < 90) await poll(attempt + 1); return; }
+        if (effectiveStatus(result.show) === effectiveStatus(baseline)) return;
+        mutation.observe(result.show);
+        setShows(items => items.map(item => item.id === id ? result.show : item));
+        if (isOpen()) setStatusNotice({ from: effectiveStatus(baseline) as StatusChange['from'], to: effectiveStatus(result.show) as StatusChange['to'], reason: '' });
+        const read = trackingTick();
+        const data = await ShowService.getTrackingSummary(id);
+        if (isOpen()) setSummary(data);
+        publishConfirmedSummary({ summary: data, started: read, confirmed: read });
+      };
+      void poll(0).catch(() => {});
+    };
+    const mutation: StatusMutation = createStatusMutation<StatusSave>({
+      confirmed: current,
+      save: async status => {
+        const started = trackingTick(), version = watchVersion.current;
+        return { ...(await ShowService.updateShowWithStatus(id, { status, completed: status === 'completed' })), started, watchVersion: version };
+      },
+      apply: value => setShows(items => items.map(item => item.id === id ? { ...item, status: value.status as ShowType['status'], completed: value.completed } : item)),
+      settled: result => {
+        // The full committed row (manual completion instant, last activity for "Updated" sorting).
+        setShows(items => items.map(item => item.id === id ? result.show : item));
+        // Home, Continue watching and the show cards patch this show from the confirmed summary: no library reload.
+        // An episode saved meanwhile owns the dialog's summary, so then it is read once instead.
+        if (result.summary && result.watchVersion === watchVersion.current) {
+          if (isOpen()) setSummary(result.summary);
+          publishConfirmedSummary({ summary: result.summary, started: result.started, confirmed: trackingTick() });
+        } else {
+          const read = trackingTick();
+          void ShowService.getTrackingSummary(id).then(data => {
+            if (isOpen()) setSummary(data);
+            publishConfirmedSummary({ summary: data, started: read, confirmed: read });
+          }).catch(() => {});
+        }
+        if (result.reconciliation === 'pending') follow(result.show);
+      },
+      // Shown next to the selector, also when this show's dialog is opened again after closing it during the save.
+      failed: () => setStatusError({ showId: id, message: 'Status not saved. Your previous status was restored. Please try again.' }),
+    });
+    statusMutations.current.set(id, mutation);
+    return mutation;
+  };
+  // Status changes confirmed elsewhere (episode saves, automatic changes) become the rollback point while idle.
+  useEffect(() => { if (selectedShow && show) statusMutations.current.get(selectedShow)?.observe({ status: show.status ?? null, completed: show.completed }); }, [selectedShow, show?.status, show?.completed]);
+
   // After Edit show: reload the guide and show; if saved progress no longer fits, open Edit progress for review.
   const matchApplied = async ({ needsReview }: { needsReview: boolean }) => {
     if (!selectedShow) return;
@@ -201,15 +270,13 @@ export default function ShowModal({ selectedShow, closeModal, shows, setShows, i
     catch { setError('Could not load this season.'); }
     finally { setBusy(false); }
   };
-  const updateStatus = async (status: 'watching' | 'completed' | 'dropped') => {
-    if (!selectedShow) return;
-    setStatusNotice(null);
-    await act(async () => {
-      const { show: updated, statusChange } = await ShowService.updateShowWithStatus(selectedShow, { status, completed: status === 'completed' });
-      setShows(current => current.map(item => item.id === updated.id ? updated : item));
-      // Returned so the dialog explains an automatic change next to the status (e.g. Watching on a finished show).
-      return statusChange;
-    });
+  // Personal status: shown at once, saved in tap order (latest choice wins) and never waiting on providers. The server
+  // answers once the choice is committed; the automatic Watching <-> Completed check runs after it, in the background.
+  const updateStatus = (status: PersonalStatusChoice) => {
+    if (!selectedShow || !show) return;
+    statusFollow.current.set(selectedShow, (statusFollow.current.get(selectedShow) ?? 0) + 1);
+    setStatusNotice(null); setStatusError(null);
+    statusMutationFor(selectedShow, show).select(status);
   };
   const deleteShow = async () => {
     if (!selectedShow) return;
@@ -238,6 +305,7 @@ export default function ShowModal({ selectedShow, closeModal, shows, setShows, i
                 {show.status && !['watching', 'completed', 'dropped'].includes(show.status) && <span className="text-xs text-muted-foreground">{phrase(language, "Saved legacy status:")} {phrase(language, show.status === "planned" ? "Planned" : show.status === "paused" ? "Paused" : show.status)}. {phrase(language, "Choose a new status only if you want to change it.")}</span>}
                 {!show.status && !show.completed && <span className="text-xs text-muted-foreground"><T>No status selected</T></span>}
               </div>
+              {statusError?.showId === show.id && <p role="alert" className="text-xs text-destructive">{phrase(language, statusError.message)}</p>}
               {statusNotice && <p role="status" className="text-xs text-primary">{phrase(language, statusNotice.to === 'completed' ? 'Marked Completed automatically: every released episode is watched.' : 'Back to Watching automatically.')}</p>}
               <p className="line-clamp-4 text-sm leading-6 text-muted-foreground">{localizedOverview.loading ? phrase(language, 'Loading description…') : localizedOverview.overview || phrase(language, language === 'en' ? 'No overview available.' : 'Description unavailable in this language.')}</p>
               {summary && <p className="text-xs text-muted-foreground">{summary.countDataAvailable ? watchCounts(language, summary.watchedCount, summary.releasedCount) : phrase(language, 'Episode counts unavailable; your watched episodes are kept.')}</p>}

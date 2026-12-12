@@ -228,8 +228,11 @@ async function main() {
   await pause(5);
   const editStarted = Date.now();
   const mixedEdit = await call('PUT', `/show/${mixed.id}`, { status: 'watching', completed: false });
-  assert.equal(mixedEdit.json.statusChange?.to, 'completed', 'automatic completion follows the manual edit');
+  // The status save answers once committed; the automatic check follows in the background (2026-12-12).
+  assert.deepEqual([mixedEdit.json.status, mixedEdit.json.reconciliation], ['watching', 'pending']);
+  await queueStatusReconciliation(mixed.id, user.id);
   const mixedRow = await row(mixed.id);
+  assert.equal(mixedRow.status, 'completed', 'automatic completion follows the manual edit');
   assert.ok(mixedRow.lastActivityAt.getTime() > beforeEdit && mixedRow.lastActivityAt.getTime() >= editStarted);
   assert.ok(mixedRow.updatedAt > mixedRow.lastActivityAt, 'the automatic write after it moves updatedAt only');
   assert.equal(mixedEdit.json.lastActivityAt, mixedRow.lastActivityAt.toISOString());

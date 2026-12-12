@@ -8,6 +8,9 @@ import type { TrackingSummary } from "@/services/show.service";
 import { nextEpisodeCode } from "@/lib/tracking";
 import { posterSrc } from "@/lib/poster";
 import { personalStatus, personalStatusColors, personalStatusLabels } from "@/lib/show-library";
+import { createWatchMutation } from "@/lib/optimistic-watch.mjs";
+import { useRef } from "react";
+import { toast } from "sonner";
 
 interface ShowProps {
   id: string;
@@ -32,7 +35,6 @@ export default function Show({
   completed,
   posterURL,
   setSelectedShow,
-  shows,
   setShows,
   tracking,
   onMarkNext,
@@ -40,20 +42,17 @@ export default function Show({
   const { language } = useLanguage();
   const savedStatus = personalStatus({ status, completed });
   const borderColor = personalStatusColors[savedStatus];
-  const toggleFavorite = async (id: string, favorite: boolean) => {
-    try {
-      await ShowService.toggleFavorite(id, !favorite);
-
-      setShows(
-        shows.map((show) => {
-          if (show.id !== id) return show;
-
-          return { ...show, favorite: !favorite };
-        }),
-      );
-    } catch (error) {
-      console.error("error occurred while toggling show favorite button", error);
-    }
+  // Shown at once and saved in the background; a failed save restores the heart. Taps while saving are ignored.
+  const favoriteMutation = useRef(createWatchMutation());
+  const toggleFavorite = (id: string, favorite: boolean) => {
+    const set = (value: boolean) => setShows(items => items.map(show => show.id === id ? { ...show, favorite: value } : show));
+    void favoriteMutation.current({
+      optimistic: () => set(!favorite),
+      save: () => ShowService.toggleFavorite(id, !favorite),
+      rollback: () => set(favorite),
+      failed: error => { console.error("error occurred while toggling show favorite button", error); toast.error(phrase(language, "Could not update favorite. Please try again.")); },
+      settled: () => {},
+    });
   };
 
   return (

@@ -1,4 +1,24 @@
 {
+  "Could not update favorite. Please try again.": [
+    "Impossible de modifier le favori. Veuillez réessayer.",
+    "تعذّر تحديث المفضلة. يرجى المحاولة مرة أخرى."
+  ],
+  "Added to library": [
+    "Ajouté à la bibliothèque",
+    "تمت الإضافة إلى المكتبة"
+  ],
+  "Already in your library": [
+    "Déjà dans votre bibliothèque",
+    "موجود بالفعل في مكتبتك"
+  ],
+  "Unable to add. Please try again.": [
+    "Impossible d’ajouter. Veuillez réessayer.",
+    "تعذّرت الإضافة. يرجى المحاولة مرة أخرى."
+  ],
+  "Could not save episode. Your change was undone. Reload and try again.": [
+    "Épisode non enregistré. Votre modification a été annulée. Rechargez et réessayez.",
+    "تعذّر حفظ الحلقة. تم التراجع عن التغيير. أعد التحميل وحاول مرة أخرى."
+  ],
   "The watch room": [
     "Espace de visionnage",
     "متابعة الحلقات"
@@ -1194,6 +1214,10 @@
   "Marked Completed automatically: every released episode is watched.": [
     "Marqué Terminé automatiquement : tous les épisodes sortis sont vus.",
     "تم تعيينه كمكتمل تلقائيًا: شاهدت كل الحلقات المعروضة."
+  ],
+  "Status not saved. Your previous status was restored. Please try again.": [
+    "Statut non enregistré. Votre statut précédent a été rétabli. Veuillez réessayer.",
+    "لم يتم حفظ الحالة. تمت استعادة حالتك السابقة. يرجى المحاولة مرة أخرى."
   ],
   "Back to Watching automatically.": [
     "Repassé en cours automatiquement.",
