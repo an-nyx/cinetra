@@ -687,6 +687,61 @@ async function main() {
   stubbed.getShow = realGetShow;
   console.log(`✓ favorite answered in ${favMs.toFixed(0)}ms without activity; stale checks refused (Dropped, manual Completed instant kept); restart recovered by the monitor; 8 rapid saves -> ${rapidEvaluations} evaluations (was 8)`);
 
+  // 7i. Every explicit transition through the HTTP API, followed by the background check and the monitor, on a show
+  // with released episodes unwatched (the choice always stands) and on a finished, fully watched show (only Watching
+  // completes automatically). Viewing history and the saved position never change.
+  const partSeries = series('Matrix Partial', 7706, { 1: episodes(6, -120) });
+  const part = await addShow('Matrix Partial', 5706, partSeries, { status: 'watching' });
+  await mark(part.id, 1, 1, true);
+  const doneSeries = series('Matrix Done', 7707, { 1: episodes(3, -120) }, { status: 'Ended' });
+  const done = await addShow('Matrix Done', 5707, doneSeries, { status: 'dropped' });
+  await markSeason(done.id, 1);
+  const statuses = ['watching', 'completed', 'dropped'] as const;
+  const cells: string[] = [];
+  for (const [target, finished] of [[part, false], [done, true]] as const) {
+    const history = await historyOf(target.id);
+    const position = untouched(await row(target.id));
+    for (const from of statuses) for (const to of statuses) {
+      await choose(target.id, from);
+      if (finished && from === 'watching') assert.equal((await row(target.id)).status, 'completed', 'setup: Watching completes automatically');
+      const before = await row(target.id);
+      const answered = await call('PUT', `/show/${target.id}`, { status: to, completed: to === 'completed' });
+      assert.equal(answered.json.status, to, `${from}->${to}: the answer is the explicit choice`);
+      await queueStatusReconciliation(target.id, user.id);
+      await runShowStatusMonitor(new Date());
+      const after = await row(target.id);
+      const expected = finished && to === 'watching' ? 'completed' : to;
+      assert.equal(after.status, expected, `${finished ? 'finished' : 'partial'} ${from}->${to}`);
+      assert.equal(after.completed, expected === 'completed');
+      if (expected === 'completed' && to === 'completed') {
+        // Re-pressing Completed keeps the row's instant as it was (none for an automatic completion); choosing it from
+        // another status records the moment of the choice.
+        if (before.status === 'completed') assert.equal(after.manualCompletedAt?.getTime() ?? null, before.manualCompletedAt?.getTime() ?? null, 're-pressing Completed keeps the instant');
+        else assert.ok(after.manualCompletedAt instanceof Date, 'manual Completed records its instant');
+      } else if (expected === 'completed') assert.equal(after.manualCompletedAt, null, 'automatic completion carries no manual instant');
+      else assert.deepEqual([after.manualCompletedAt, after.completedMonitorFrom], [null, null], 'leaving Completed clears both instants');
+      cells.push(`${finished ? 'F' : 'P'}:${from}->${to}=${after.status}`);
+    }
+    assert.equal(await historyOf(target.id), history, 'no episode marked watched or unwatched by status changes');
+    assert.deepEqual(untouched(await row(target.id)), position, 'saved position, favorite and metadata untouched');
+  }
+  // Newly released episodes (verified by TVMaze) on the finished show: Dropped stays Dropped; manual Completed chosen
+  // before the release reopens it; an automatic completion reopens too; manual Completed chosen after it stays.
+  doneSeries.pages[2] = [{ episode_number: 1, name: 'New premiere', air_date: hoursAgo(5).toISOString().slice(0, 10), runtime: null }];
+  doneSeries.seasons.push({ season_number: 2, episode_count: 1, air_date: doneSeries.pages[2][0].air_date });
+  tvmaze.get(15707)!.episodes = [...tvFromTmdb({ ...doneSeries, pages: { 1: doneSeries.pages[1] } }), tvEp(2, 1, hoursAgo(5))];
+  providerChanged(5707);
+  await choose(done.id, 'dropped'); await runShowStatusMonitor(new Date());
+  assert.equal((await row(done.id)).status, 'dropped', 'a new verified release never reopens Dropped');
+  await choose(done.id, 'completed');
+  await prisma.show.update({ where: { id: done.id }, data: { manualCompletedAt: new Date(Date.now() - 2 * DAY), completedMonitorFrom: new Date(Date.now() - 2 * DAY) } });
+  await runShowStatusMonitor(new Date());
+  assert.equal((await row(done.id)).status, 'watching', 'manual Completed chosen before a verified release reopens');
+  await choose(done.id, 'completed');
+  await runShowStatusMonitor(new Date());
+  assert.equal((await row(done.id)).status, 'completed', 'manual Completed chosen after the release stays Completed');
+  console.log(`✓ status matrix (${cells.length} transitions, API + background check + monitor): ${cells.join(' ')}; verified releases: Dropped kept, manual Completed reopens only for later releases`);
+
   server.close();
   await prisma.$executeRawUnsafe('TRUNCATE "EpisodeUnwatch", "EpisodeWatch", "Show", "User" CASCADE');
   console.log('Episode toggle integration tests passed');

@@ -28,7 +28,7 @@ import {
 import { Separator } from "@/components/ui/separator";
 import { ShowType } from "@/types/index.ts";
 import { Plus, RefreshCw, Search, SlidersHorizontal } from "lucide-react";
-import { createActivityLog, filterAndSortShows, personalStatusLabels, type LibraryFilters, type PersonalStatus } from "@/lib/show-library";
+import { createActivityLog, filterAndSortShows, mergeShowRows, onShowRow, personalStatusLabels, replaceShowRow, type LibraryFilters, type PersonalStatus } from "@/lib/show-library";
 
 type ListFiltersType = LibraryFilters;
 const watchingStatusOptions = ['watching', 'completed', 'dropped'] as const;
@@ -66,7 +66,7 @@ export default function ShowsPage() {
     const loadShows = async () => {
       try {
         const showsData = await ShowService.getAllShows();
-        setShows(showsData);
+        setShows(current => mergeShowRows(current, showsData));
       } catch (error) {
         console.error("error occurred loading shows", error);
         navigate("/login");
@@ -75,6 +75,7 @@ export default function ShowsPage() {
 
     loadShows();
   }, []);
+  useEffect(() => onShowRow(row => setShows(items => replaceShowRow(items, row))), []);
 
   // Confirmed saves (here or in the Watch Room) patch one card; a library read that started earlier cannot undo them.
   const confirmed = useRef(createConfirmedSummaries());
@@ -132,7 +133,7 @@ export default function ShowsPage() {
 
   return (
     <div className="library-page mx-auto w-full max-w-7xl px-4 py-2 sm:py-6 md:px-8 md:py-8">
-      <LibraryFloatingActions onUpdated={() => { ShowService.getAllShows().then(setShows); }} />
+      <LibraryFloatingActions onUpdated={() => { ShowService.getAllShows().then(rows => setShows(current => mergeShowRows(current, rows))); }} />
       <div className={`library-heading flex flex-col gap-2 sm:mb-7 sm:gap-5 ${controlsOpen ? 'mb-2' : 'mb-0'}`}>
         <div className="hidden sm:block"><p className="cinema-eyebrow mb-2 hidden sm:block"><T>Your collection</T></p><h1 className="text-2xl font-semibold tracking-tight sm:text-4xl"><T>TV shows</T><span className="ml-3 text-sm font-normal text-muted-foreground sm:text-base">{shows.length}</span></h1><p className="mt-2 hidden text-sm text-muted-foreground sm:block"><T>Your stories, right where you left them.</T></p></div>
 

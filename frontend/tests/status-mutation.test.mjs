@@ -126,3 +126,42 @@ test('the server answer wins over the optimistic value when they differ', async 
   for (let i = 0; i < 5; i++) await Promise.resolve();
   assert.equal(effectiveStatus(shown), 'completed');
 });
+
+// ---- Server rows merged into page state (Home, Shows, Upcoming, floating search, Watch Room) ----
+import { mergeShowRows, replaceShowRow } from '../src/lib/show-library.ts';
+const row = (status, updatedAt, extra = {}) => ({ id: 's1', status, completed: status === 'completed', updatedAt, ...extra });
+
+test('regression: an older server row never replaces a newer one (stale library read, stale poll)', () => {
+  const shown = [row('dropped', '2026-12-12T22:14:26.600Z')];
+  assert.equal(mergeShowRows(shown, [row('watching', '2026-12-12T22:10:00.000Z')])[0].status, 'dropped', 'stale library read');
+  assert.equal(replaceShowRow(shown, row('watching', '2026-12-12T22:10:00.000Z'))[0].status, 'dropped', 'stale single-row answer');
+  assert.equal(replaceShowRow(shown, row('completed', '2026-12-12T22:20:00.000Z'))[0].status, 'completed', 'newer server row wins (automatic change, other device)');
+  assert.deepEqual(mergeShowRows(shown, []), [], 'a show removed on the server disappears');
+  assert.equal(mergeShowRows([], [row('watching', '2026-12-12T22:00:00.000Z')])[0].status, 'watching', 'new rows are added');
+});
+
+test('an optimistic choice (same server version) survives a read that started before its save', async () => {
+  // On screen: the optimistic Dropped patched onto the row last read (version T0). A read issued before the PUT
+  // committed answers with the same T0 row: it must not bring Watching back. The save's answer (T1) then wins.
+  const optimistic = [row('dropped', '2026-12-12T22:00:00.000Z', { favorite: true })];
+  const staleRead = mergeShowRows(optimistic, [row('watching', '2026-12-12T22:00:00.000Z', { favorite: false })]);
+  assert.deepEqual([staleRead[0].status, staleRead[0].favorite], ['dropped', true], 'status and favorite optimistic edits kept');
+  assert.equal(replaceShowRow(staleRead, row('dropped', '2026-12-12T22:00:01.000Z'))[0].updatedAt, '2026-12-12T22:00:01.000Z', 'the save answer replaces it');
+});
+
+test('a reread after a failed save replaces the local rollback even at the same version; unchanged lists keep identity', () => {
+  const rolledBack = [row('watching', '2026-12-12T22:00:01.000Z')];       // rollback patched onto the committed T1 row
+  assert.equal(replaceShowRow(rolledBack, row('dropped', '2026-12-12T22:00:01.000Z'))[0].status, 'watching', 'tie keeps the row on screen');
+  assert.equal(replaceShowRow(rolledBack, row('dropped', '2026-12-12T22:00:01.000Z'), true)[0].status, 'dropped', 'forced reread is the truth');
+  assert.equal(replaceShowRow(rolledBack, row('watching', '2026-12-12T21:00:00.000Z')), rolledBack, 'older row: same list (no re-render)');
+  assert.equal(replaceShowRow(rolledBack, { ...row('dropped', 'x'), id: 'other' }), rolledBack, 'unknown row: same list');
+});
+
+test('a failed save reports the value it tried to store', async () => {
+  let reject, attempted;
+  const m = createStatusMutation({ confirmed: { status: 'watching', completed: false }, save: () => new Promise((_, r) => { reject = r; }), apply: () => {}, settled: () => {}, failed: (_e, _c, a) => { attempted = a; } });
+  m.select('dropped');
+  reject(new Error('timeout'));
+  for (let i = 0; i < 5; i++) await Promise.resolve();
+  assert.deepEqual(attempted, { status: 'dropped', completed: false });
+});

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { mergeShowRows, onShowRow, replaceShowRow } from "@/lib/show-library";
 import { Plus, Search } from "lucide-react";
 import { MovieService, ShowService } from "@/services";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
@@ -27,6 +28,7 @@ export default function LibraryFloatingActions({ onUpdated }: { onUpdated: () =>
   const [selected, setSelected] = useState<{ kind: "movie" | "show"; id: string } | null>(null);
   const results = useMemo(() => searchLibrary(movies, shows, query), [movies, shows, query]);
 
+  useEffect(() => onShowRow(row => setShows(items => replaceShowRow(items, row))), []);
   useEffect(() => {
     if (!open) return;
     let active = true;
@@ -35,7 +37,7 @@ export default function LibraryFloatingActions({ onUpdated }: { onUpdated: () =>
     // Only authenticated library endpoints: typing never calls TMDB.
     Promise.all([MovieService.getAllMovies(), ShowService.getAllShows()])
       .then(([savedMovies, savedShows]) => {
-        if (active) { setMovies(savedMovies); setShows(savedShows); setLoading(false); }
+        if (active) { setMovies(savedMovies); setShows(current => mergeShowRows(current, savedShows)); setLoading(false); }
       })
       .catch(() => {
         if (active) { setLoading(false); setStatus("Could not load your library. Please try again."); }

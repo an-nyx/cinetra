@@ -11,15 +11,16 @@ export function createHomeTracking({
 }: {
   read: () => Promise<[ShowType[], TrackingSummary[]]>;
   save: (item: TrackingSummary) => Promise<unknown>;
-  publish: (library: ShowType[], tracking: TrackingSummary[]) => void;
+  /** `library` is null when only tracking rows changed: the page keeps its own library rows, which may be newer. */
+  publish: (library: ShowType[] | null, tracking: TrackingSummary[]) => void;
   pending: (value: string | null) => void;
 }) {
   let version = 0;
   let writing = false;
   let awaitingRefresh = false;
-  let shown: { library: ShowType[]; tracking: TrackingSummary[] } | null = null;
+  let shown: TrackingSummary[] | null = null;
   const confirmed = createConfirmedSummaries();
-  const show = (library: ShowType[], tracking: TrackingSummary[]) => { shown = { library, tracking }; publish(library, tracking); };
+  const show = (library: ShowType[] | null, tracking: TrackingSummary[]) => { shown = tracking; publish(library, tracking); };
   const load = async () => {
     if (writing) return;
     const request = ++version;
@@ -36,7 +37,8 @@ export function createHomeTracking({
   /** Apply a confirmed summary. False when a newer save for that show was already applied. */
   const apply = (update: ConfirmedSummary) => {
     if (!confirmed.accept(update)) return false;
-    if (shown) show(shown.library, confirmed.merge(shown.tracking));
+    // Never republish the library from the last load: it predates this save (it reverted Dropped to Watching).
+    if (shown) show(null, confirmed.merge(shown));
     return true;
   };
   return {

@@ -1,4 +1,5 @@
 import { localeFor, localizedEpisodeLine, localizedShortDay } from "@/i18n/calendar";
+import { mergeShowRows, onShowRow, replaceShowRow } from "@/lib/show-library";
 import { watchCounts, verifiedShowCounts, unavailableShowCounts, unwatchedCount, releasedUnwatchedCount } from "@/i18n/tracking";
 import { T, phrase, useLanguage } from "@/i18n";
 import { useCallback, useEffect, useMemo, useState, useRef } from "react";
@@ -58,7 +59,7 @@ export default function WelcomePage() {
   const controller = useMemo(() => createHomeTracking({
     read: () => Promise.all([ShowService.getAllShows(), ShowService.getLibraryTracking(true)]),
     save: item => ShowService.setEpisodeWatched(item.showId, item.nextEpisode!.season, item.nextEpisode!.number, true),
-    publish: (library, progress) => { setShows(library); setTracking(progress); setError(""); },
+    publish: (library, progress) => { if (library) setShows(current => mergeShowRows(current, library)); setTracking(progress); setError(""); },
     pending: setBusy,
   }), []);
   const load = useCallback(async () => {
@@ -71,7 +72,8 @@ export default function WelcomePage() {
     window.addEventListener("tracking-updated", load);
     // Saves confirmed in the Watch Room patch that show in place: no library reload, no flicker.
     const stopConfirmed = onConfirmedSummary(update => { controller.apply(update); });
-    return () => { controller.invalidate(); stopConfirmed(); window.removeEventListener("tracking-updated", load); };
+    const stopRows = onShowRow(row => setShows(items => replaceShowRow(items, row)));
+    return () => { controller.invalidate(); stopConfirmed(); stopRows(); window.removeEventListener("tracking-updated", load); };
   }, [load, controller]);
 
   const dash = useMemo(() => homeDashboard(tracking, 6, featuredId.current), [tracking]);
