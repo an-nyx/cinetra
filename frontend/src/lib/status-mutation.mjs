@@ -38,7 +38,7 @@ export function createStatusMutation({ confirmed: initial, save, apply, settled,
       inFlight = false;
       queued = null;
       apply(confirmed);
-      failed(error, confirmed);
+      failed(error, confirmed, want);
     });
   };
 

@@ -18,6 +18,7 @@ import ProgressPoster from "@/components/progress-poster";
 
 import { createWatchMutation } from "@/lib/optimistic-watch.mjs";
 import { createStatusMutation, effectiveStatus, type PersonalStatusChoice } from "@/lib/status-mutation.mjs";
+import { publishShowRow, replaceShowRow } from "@/lib/show-library";
 import { optimisticSummary, publishConfirmedSummary, trackingTick } from "@/lib/tracking-sync";
 import { isEpisodeReleased } from "@/lib/release";
 import { celebrateWatch, celebrationAnchor } from "@/lib/celebration";
@@ -55,6 +56,19 @@ export default function ShowModal({ selectedShow, closeModal, shows, setShows, i
   const [statusNotice, setStatusNotice] = useState<StatusChange | null>(null);
   const [statusError, setStatusError] = useState<{ showId: string; message: string } | null>(null);
 
+  type StatusSave = Awaited<ReturnType<typeof ShowService.updateShowWithStatus>> & { started: number; watchVersion: number };
+  type StatusMutation = ReturnType<typeof createStatusMutation<StatusSave>>;
+  const statusMutations = useRef(new Map<string, StatusMutation>());
+  const statusFollow = useRef(new Map<string, number>());
+  /**
+   * A server row for this list and every other list on screen, never replacing a newer row. Ignored while a status
+   * choice for that show is still being saved: the choice stays on screen until its own answer arrives.
+   */
+  const showRow = (row: ShowType, force = false) => {
+    if (statusMutations.current.get(row.id)?.pending) return;
+    setShows(items => replaceShowRow(items, row, force));
+    publishShowRow(row);
+  };
   const watchMutation = useRef(createWatchMutation());
   const currentShow = useRef(selectedShow);
   currentShow.current = selectedShow;
@@ -82,7 +96,7 @@ export default function ShowModal({ selectedShow, closeModal, shows, setShows, i
       const result = await ShowService.getReconciliation(id);
       if (!isCurrent()) return;
       if (result.pending) { window.setTimeout(() => { void followStatus().catch(() => {}); }, 1500); return; }
-      setShows(items => items.map(item => item.id === id ? result.show : item));
+      showRow(result.show);
       if (`${result.show.status ?? ''}:${result.show.completed}` === statusBefore) return;
       const read = trackingTick();
       const data = await ShowService.getTrackingSummary(id);
@@ -146,6 +160,8 @@ export default function ShowModal({ selectedShow, closeModal, shows, setShows, i
     if (!selectedShow) { setGuide(null); setSummary(null); return; }
     let active = true;
     setBusy(true); setError(""); setGuide(null); setSummary(null); setNextPending(false); setEditing(false); setStatusNotice(null);
+    // The page's list may predate a change made on another device or by the background check: read this row now.
+    ShowService.getShowById(selectedShow).then(row => { if (active) showRow(row); }).catch(() => {});
     ShowService.getTrackingSummary(selectedShow).then(async data => {
       if (!active) return;
       setSummary(data);
@@ -161,10 +177,6 @@ export default function ShowModal({ selectedShow, closeModal, shows, setShows, i
   // Personal status. One controller per show for the page's lifetime: a save still in flight when the dialog closes or
   // switches show keeps the page's list, Home and the cards right (confirmed or rolled back); only the dialog's own
   // state (summary, notices) is skipped for a show that is no longer open.
-  type StatusSave = Awaited<ReturnType<typeof ShowService.updateShowWithStatus>> & { started: number; watchVersion: number };
-  type StatusMutation = ReturnType<typeof createStatusMutation<StatusSave>>;
-  const statusMutations = useRef(new Map<string, StatusMutation>());
-  const statusFollow = useRef(new Map<string, number>());
   const statusMutationFor = (id: string, current: ShowType | undefined) => {
     const existing = statusMutations.current.get(id);
     if (existing) return existing;
@@ -182,9 +194,11 @@ export default function ShowModal({ selectedShow, closeModal, shows, setShows, i
         if (stale()) return;
         if (result.pending) { if (attempt < 90) await poll(attempt + 1); return; }
         if (effectiveStatus(result.show) === effectiveStatus(baseline)) return;
+        showRow(result.show);
         mutation.observe(result.show);
-        setShows(items => items.map(item => item.id === id ? result.show : item));
-        if (isOpen()) setStatusNotice({ from: effectiveStatus(baseline) as StatusChange['from'], to: effectiveStatus(result.show) as StatusChange['to'], reason: '' });
+        // Only the automatic check leaves personal activity untouched; a change made on another device is shown silently.
+        const automatic = result.show.lastActivityAt === baseline.lastActivityAt && ['watching', 'completed'].includes(effectiveStatus(result.show) ?? '');
+        if (isOpen() && automatic) setStatusNotice({ from: effectiveStatus(baseline) as StatusChange['from'], to: effectiveStatus(result.show) as StatusChange['to'], reason: '' });
         const read = trackingTick();
         const data = await ShowService.getTrackingSummary(id);
         if (isOpen()) setSummary(data);
@@ -201,7 +215,7 @@ export default function ShowModal({ selectedShow, closeModal, shows, setShows, i
       apply: value => setShows(items => items.map(item => item.id === id ? { ...item, status: value.status as ShowType['status'], completed: value.completed } : item)),
       settled: result => {
         // The full committed row (manual completion instant, last activity for "Updated" sorting).
-        setShows(items => items.map(item => item.id === id ? result.show : item));
+        showRow(result.show);
         // Home, Continue watching and the show cards patch this show from the confirmed summary: no library reload.
         // An episode saved meanwhile owns the dialog's summary, so then it is read once instead.
         if (result.summary && result.watchVersion === watchVersion.current) {
@@ -217,7 +231,20 @@ export default function ShowModal({ selectedShow, closeModal, shows, setShows, i
         if (result.reconciliation === 'pending') follow(result.show);
       },
       // Shown next to the selector, also when this show's dialog is opened again after closing it during the save.
-      failed: () => setStatusError({ showId: id, message: 'Status not saved. Your previous status was restored. Please try again.' }),
+      failed: (_error, restored, attempted) => {
+        setStatusError({ showId: id, message: 'Status not saved. Your previous status was restored. Please try again.' });
+        // A save can fail after the server committed it (timeout, lost answer): show what the server really holds.
+        // Read again a little later too: a request that timed out on the client may still commit on the server.
+        const reread = () => { const choices = mutation.choices; return ShowService.getShowById(id).then(row => {
+          // A choice made after this read started is newer than its answer: never force this row over it.
+          if (mutation.pending || mutation.choices !== choices) return;
+          showRow(row, true);
+          mutation.observe(row);
+          // Only a commit of the failed choice itself means it was saved after all.
+          if (effectiveStatus(row) === effectiveStatus(attempted) && effectiveStatus(row) !== effectiveStatus(restored)) setStatusError(current => current?.showId === id ? null : current);
+        }).catch(() => {}); };
+        void reread(); window.setTimeout(() => { void reread(); }, 5000);
+      },
     });
     statusMutations.current.set(id, mutation);
     return mutation;
@@ -231,7 +258,7 @@ export default function ShowModal({ selectedShow, closeModal, shows, setShows, i
     setEditingMatch(false);
     await act(async () => {
       const updated = await ShowService.getShowById(selectedShow);
-      setShows(current => current.map(item => item.id === updated.id ? updated : item));
+      showRow(updated);
     }, 1);
     setMatchNotice(needsReview ? 'Linked to the new series. Your earlier saved progress was kept unchanged; it does not fit this series, so please review it below.' : 'Linked to the new series. Your progress, status and favorite were kept.');
     if (needsReview) { setEditing(true); window.setTimeout(() => document.getElementById('saved-position')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50); }
@@ -248,7 +275,7 @@ export default function ShowModal({ selectedShow, closeModal, shows, setShows, i
       setStatusNotice(change);
       // Marking the next episode can advance the saved checkpoint server-side; show the stored position at once.
       const [refreshed, updated] = await Promise.all([refresh(selectedShow, selectedSeason), ShowService.getShowById(selectedShow).catch(() => null)]);
-      if (updated) setShows(current => current.map(item => item.id === updated.id ? updated : item));
+      if (updated) showRow(updated);
       saved?.(refreshed);
     }
     catch { setError('Could not save progress. Please try again.'); }
@@ -322,7 +349,7 @@ export default function ShowModal({ selectedShow, closeModal, shows, setShows, i
               (or after re-linking the show to another series): otherwise episodes are tracked one by one below. */}
           {show && (editing || summary?.legacyPosition?.needsReview) && <section id="saved-position" className="mb-5 rounded-2xl border border-amber-300/30 bg-amber-300/5 p-4">
             <div className="flex flex-wrap items-center justify-between gap-3"><div><p className="font-semibold"><T>Review earlier saved progress</T></p><p className="text-sm text-muted-foreground">{phrase(language, 'Saved position')}: <bdi dir="ltr">S{String(show.seasonsWatched).padStart(2, '0')}E{String(show.episodesWatched).padStart(2, '0')}</bdi> · {savedPositionDescription(language, show.seasonsWatched, show.episodesWatched)}</p><p className="mt-1 text-xs text-muted-foreground"><T>It does not fit the available TMDB episode list, so progress cannot be counted. Correct it once here; afterwards, track episodes one by one.</T></p></div>{!editing && <Button type="button" variant="outline" onClick={() => { setEditSeason(show.seasonsWatched || 1); setEditEpisode(show.episodesWatched); setEditing(true); }}><T>Review</T></Button>}</div>
-            {editing && <div className="mt-4 space-y-3"><div className="grid gap-3 sm:grid-cols-2"><label className="text-sm"><T>Season</T><select aria-label={phrase(language, "Progress season")} className="mt-1 block min-h-11 w-full max-w-full rounded-lg border bg-background px-3" value={editSeason} onChange={e => { const value = Number(e.target.value); setEditSeason(value); setEditEpisode(0); if (selectedShow) ShowService.getEpisodeGuide(selectedShow, value).then(setGuide).catch(() => setGuide(null)); }}>{Array.from(new Set([editSeason, ...Array.from({ length: Math.max(guide?.seasons.length || 0, editSeason, 1) + 1 }, (_, i) => i + 1)])).map(n => <option key={n} value={n}><T>Season</T> {n}</option>)}</select></label><label className="text-sm"><T>Episodes watched in season</T>{guide?.season === editSeason && guide.episodes.length ? <select aria-label={phrase(language, "Episodes watched in season")} className="mt-1 block min-h-11 w-full max-w-full rounded-lg border bg-background px-3" value={editEpisode} onChange={e => setEditEpisode(Number(e.target.value))}><option value={0}>0 · {phrase(language, "Season not started")}</option>{guide.episodes.map(e => <option key={e.number} value={e.number}>{e.number} · {e.name}</option>)}{editEpisode > 0 && !guide.episodes.some(e => e.number === editEpisode) && <option value={editEpisode}>{editEpisode} · {phrase(language, "Saved position (metadata missing)")}</option>}</select> : <input aria-label={phrase(language, "Episodes watched in season")} type="number" min="0" max="999" className="mt-1 block min-h-11 w-full rounded-lg border bg-background px-3" value={editEpisode} onChange={e => setEditEpisode(Number(e.target.value))} />}</label></div><p className="text-xs text-muted-foreground"><T>Changing this position changes which episodes are covered by it, including episodes in earlier seasons. Individual watch records are preserved.</T></p><div className="flex gap-2"><Button disabled={busy || !Number.isInteger(editEpisode) || editEpisode < 0 || editEpisode > 999} onClick={() => act(async () => { const updated = await ShowService.updateShow(show.id, { seasonsWatched: editSeason, episodesWatched: editEpisode }); setShows(current => current.map(item => item.id === updated.id ? updated : item)); setEditing(false); })}><T>Save position</T></Button><Button type="button" variant="ghost" onClick={() => setEditing(false)}><T>Cancel</T></Button></div></div>}
+            {editing && <div className="mt-4 space-y-3"><div className="grid gap-3 sm:grid-cols-2"><label className="text-sm"><T>Season</T><select aria-label={phrase(language, "Progress season")} className="mt-1 block min-h-11 w-full max-w-full rounded-lg border bg-background px-3" value={editSeason} onChange={e => { const value = Number(e.target.value); setEditSeason(value); setEditEpisode(0); if (selectedShow) ShowService.getEpisodeGuide(selectedShow, value).then(setGuide).catch(() => setGuide(null)); }}>{Array.from(new Set([editSeason, ...Array.from({ length: Math.max(guide?.seasons.length || 0, editSeason, 1) + 1 }, (_, i) => i + 1)])).map(n => <option key={n} value={n}><T>Season</T> {n}</option>)}</select></label><label className="text-sm"><T>Episodes watched in season</T>{guide?.season === editSeason && guide.episodes.length ? <select aria-label={phrase(language, "Episodes watched in season")} className="mt-1 block min-h-11 w-full max-w-full rounded-lg border bg-background px-3" value={editEpisode} onChange={e => setEditEpisode(Number(e.target.value))}><option value={0}>0 · {phrase(language, "Season not started")}</option>{guide.episodes.map(e => <option key={e.number} value={e.number}>{e.number} · {e.name}</option>)}{editEpisode > 0 && !guide.episodes.some(e => e.number === editEpisode) && <option value={editEpisode}>{editEpisode} · {phrase(language, "Saved position (metadata missing)")}</option>}</select> : <input aria-label={phrase(language, "Episodes watched in season")} type="number" min="0" max="999" className="mt-1 block min-h-11 w-full rounded-lg border bg-background px-3" value={editEpisode} onChange={e => setEditEpisode(Number(e.target.value))} />}</label></div><p className="text-xs text-muted-foreground"><T>Changing this position changes which episodes are covered by it, including episodes in earlier seasons. Individual watch records are preserved.</T></p><div className="flex gap-2"><Button disabled={busy || !Number.isInteger(editEpisode) || editEpisode < 0 || editEpisode > 999} onClick={() => act(async () => { const updated = await ShowService.updateShow(show.id, { seasonsWatched: editSeason, episodesWatched: editEpisode }); showRow(updated); setEditing(false); })}><T>Save position</T></Button><Button type="button" variant="ghost" onClick={() => setEditing(false)}><T>Cancel</T></Button></div></div>}
           </section>}
           {summary && <div className="space-y-5">
             {summary.newSeasonToWatch && <section className="rounded-xl border border-primary/30 bg-primary/5 p-4" role="status"><h3 className="font-semibold"><T>New season to watch</T></h3><p className="mt-1 text-sm text-muted-foreground">{newSeasonMessage(language, summary.newSeasonToWatch.season, summary.newSeasonToWatch.count)}</p><Button className="mt-3" variant="outline" disabled={busy} onClick={() => updateStatus('watching')}><T>Resume Watching</T></Button></section>}

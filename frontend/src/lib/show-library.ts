@@ -71,3 +71,33 @@ export function filterAndSortShows(shows: ShowType[], search: string, filters: L
     }
   });
 }
+
+// ---- Server rows merged into page state ---------------------------------------------------------------------------
+// Every write bumps the row's updatedAt on the server, so it orders rows from any read or save. A row on screen is only
+// replaced by a strictly newer one: a read that started before a save (or another device's older answer) can never
+// bring an older status back, and an optimistic edit (same updatedAt) stays until its save answers.
+const rowVersion = (row: { updatedAt?: string | null } | undefined) => Date.parse(row?.updatedAt ?? '') || 0;
+export const mergeShowRow = <T extends { updatedAt?: string | null }>(current: T | undefined, incoming: T): T => current && rowVersion(incoming) <= rowVersion(current) ? current : incoming;
+/** A full library read: the server's rows (so additions and deletions apply), never older than the rows shown. */
+export function mergeShowRows<T extends { id: string; updatedAt?: string | null }>(current: T[], incoming: T[]): T[] {
+  const shown = new Map(current.map(row => [row.id, row]));
+  return incoming.map(row => mergeShowRow(shown.get(row.id), row));
+}
+/**
+ * One server row (save answer, reconciliation poll, reread) merged into a list; the same list when nothing changed.
+ * `force`: a read made after a failed save is the truth even at the same version (it replaces the local rollback).
+ */
+export function replaceShowRow<T extends { id: string; updatedAt?: string | null }>(rows: T[], incoming: T, force = false): T[] {
+  const index = rows.findIndex(row => row.id === incoming.id);
+  const next = index < 0 ? undefined : force ? incoming : mergeShowRow(rows[index], incoming);
+  return !next || next === rows[index] ? rows : rows.map((row, i) => i === index ? next : row);
+}
+
+/** A confirmed server row from the Watch Room, so every list on screen (page, floating search) shows it too. */
+const SHOW_ROW_EVENT = 'cinetra:show-row';
+export const publishShowRow = (row: ShowType) => window.dispatchEvent(new CustomEvent<ShowType>(SHOW_ROW_EVENT, { detail: row }));
+export function onShowRow(listener: (row: ShowType) => void) {
+  const handler = (event: Event) => { const row = (event as CustomEvent<ShowType>).detail; if (row?.id) listener(row); };
+  window.addEventListener(SHOW_ROW_EVENT, handler);
+  return () => window.removeEventListener(SHOW_ROW_EVENT, handler);
+}

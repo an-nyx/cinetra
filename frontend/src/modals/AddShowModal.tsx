@@ -22,13 +22,12 @@ interface AddShowModalProps {
   modalStatus: boolean;
   setModalStatus: (value: boolean) => void;
   shows: ShowType[];
-  setShows: (value: ShowType[]) => void;
+  setShows: (value: ShowType[] | ((current: ShowType[]) => ShowType[])) => void;
 }
 
 export default function AddShowModal({
   modalStatus,
   setModalStatus,
-  shows,
   setShows,
 }: AddShowModalProps) {
   const { language } = useLanguage();
@@ -61,7 +60,8 @@ export default function AddShowModal({
 
     ShowService.createShow({ name: show.name, overview: show.overview, posterURL: show.posterURL, tmdbId: show.id })
       .then((newShow) => {
-        setShows([newShow, ...shows]);
+        // Add to the list as it is now: rows confirmed while this request ran must not be undone.
+        setShows(current => [newShow, ...current]);
         toast.success(phrase(language, "Added to library"));
         closeModal();
       })

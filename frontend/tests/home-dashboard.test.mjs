@@ -204,3 +204,16 @@ test('Home applies the confirmed summary from the save: no library reload, and a
   assert.equal(current[0].nextEpisode.number, 8, 'older read did not bring S01E06 back');
   assert.equal(current[1].showId, 'b');
 });
+
+test('regression: a confirmed summary never republishes the library loaded earlier (Dropped reverted to Watching)', async () => {
+  const { trackingTick } = await import('../src/lib/tracking-sync.ts');
+  const library = [{ id: 's1', status: 'watching', completed: false, updatedAt: '2026-12-12T22:00:00.000Z' }];
+  const published = [];
+  const flow = createHomeTracking({ read: async () => [library, [summary('s1', { status: 'watching' })]], save: async () => {}, publish: (lib, rows) => published.push({ lib, rows }), pending: () => {} });
+  await flow.load();
+  // The Watch Room saved Dropped and published the confirmed summary.
+  flow.apply({ summary: summary('s1', { status: 'dropped' }), started: trackingTick(), confirmed: trackingTick() });
+  const last = published.at(-1);
+  assert.equal(last.lib, null, 'only tracking rows are republished; the page keeps its own (newer) library rows');
+  assert.equal(last.rows[0].status, 'dropped');
+});

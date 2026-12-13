@@ -1,4 +1,5 @@
 import { calendarRelative, calendarCount, episodeCount, localeFor, localizedEpisodeLine } from "@/i18n/calendar";
+import { mergeShowRows, onShowRow, replaceShowRow } from "@/lib/show-library";
 import { coverageMessage, excludedEpisodesMessage } from "@/i18n/tracking";
 import { T, phrase, useLanguage } from "@/i18n";
 import { useEffect, useMemo, useState } from "react";
@@ -88,7 +89,8 @@ export default function UpcomingPage() {
   const [filter, setFilter] = useState<CalendarFilter>("all");
   const [shows, setShows] = useState<ShowType[]>([]);
   const [selectedShow, setSelectedShow] = useState("");
-  useEffect(() => { ShowService.getAllShows().then(setShows).catch(() => {}); }, []);
+  useEffect(() => { ShowService.getAllShows().then(rows => setShows(current => mergeShowRows(current, rows))).catch(() => {}); }, []);
+  useEffect(() => onShowRow(row => setShows(items => replaceShowRow(items, row))), []);
 
   const events = useMemo(() => groupReleaseEvents(schedule?.releases || [], now), [schedule, now]);
   const visible = useMemo(() => filterEvents(events, filter, now), [events, filter, now]);
