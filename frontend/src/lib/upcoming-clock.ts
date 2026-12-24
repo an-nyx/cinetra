@@ -2,6 +2,18 @@ import { COUNTDOWN_HORIZON_MS } from "./release-countdown.ts";
 import { dayKey, releaseDay, verifiedReleaseAt } from "./upcoming-calendar.ts";
 import type { UpcomingRelease } from "../services/show.service";
 
+/**
+ * Whether some listed release reached its Cinetra release instant in (since, now]: pages built from tracking data
+ * loaded at `since` then re-read it, so the episode moves from Coming soon to New episodes. Display only.
+ */
+export function releasedSince(releases: readonly Pick<UpcomingRelease, "releaseAt">[], since: number, now: Date) {
+  const until = now.getTime();
+  return releases.some(release => {
+    const at = release.releaseAt ? Date.parse(release.releaseAt) : NaN;
+    return at > since && at <= until;
+  });
+}
+
 /** Wake only when a release, countdown or local calendar day can change. */
 export function nextCalendarUpdate(releases: readonly UpcomingRelease[], now: Date) {
   const midnight = new Date(now);
