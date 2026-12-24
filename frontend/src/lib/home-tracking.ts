@@ -21,18 +21,20 @@ export function createHomeTracking({
   let shown: TrackingSummary[] | null = null;
   const confirmed = createConfirmedSummaries();
   const show = (library: ShowType[] | null, tracking: TrackingSummary[]) => { shown = tracking; publish(library, tracking); };
-  const load = async () => {
-    if (writing) return;
+  /** True when this read was shown; false when it was skipped (a save is in flight) or superseded by newer work. */
+  const load = async (): Promise<boolean> => {
+    if (writing) return false;
     const request = ++version;
     const started = trackingTick();
     let result: [ShowType[], TrackingSummary[]];
     try { result = await read(); }
-    catch (error) { if (request === version) throw error; return; }
+    catch (error) { if (request === version) throw error; return false; }
     const [library, tracking] = result;
-    if (request !== version) return;
+    if (request !== version) return false;
     show(library, confirmed.merge(tracking, started));
     awaitingRefresh = false;
     pending(null);
+    return true;
   };
   /** Apply a confirmed summary. False when a newer save for that show was already applied. */
   const apply = (update: ConfirmedSummary) => {

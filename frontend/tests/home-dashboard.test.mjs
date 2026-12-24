@@ -217,3 +217,22 @@ test('regression: a confirmed summary never republishes the library loaded earli
   assert.equal(last.lib, null, 'only tracking rows are republished; the page keeps its own (newer) library rows');
   assert.equal(last.rows[0].status, 'dropped');
 });
+
+test('load reports whether its read was shown: skipped during a save, superseded, failed or shown', async () => {
+  const save = deferred(), first = deferred(), second = deferred();
+  let reads = 0, published = 0;
+  const flow = createHomeTracking({ read: () => (++reads === 1 ? first.promise : second.promise), save: () => save.promise, publish: () => { published++; }, pending: () => {} });
+  const mutation = flow.mark(summary('a'));
+  assert.equal(await flow.load(), false, 'a save is in flight: the read is skipped, not lost silently');
+  assert.equal(reads, 0);
+  save.resolve({ summary: summary('a', { watchedCount: 6 }) });
+  await mutation;
+  const older = flow.load(), newer = flow.load();
+  second.resolve([[], [summary('a')]]);
+  assert.equal(await newer, true, 'shown');
+  first.resolve([[], [summary('old')]]);
+  assert.equal(await older, false, 'superseded by the newer read');
+  const failing = createHomeTracking({ read: async () => { throw Error('offline'); }, save: async () => {}, publish: () => { published++; }, pending: () => {} });
+  await assert.rejects(failing.load(), /offline/, 'a failure still throws, as before (the page keeps its tracking and shows the banner)');
+  assert.equal(published, 1, 'only the shown read published; skipped, superseded and failed reads did not');
+});

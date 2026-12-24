@@ -16,7 +16,9 @@ import { createHomeTracking } from "@/lib/home-tracking";
 import { onConfirmedSummary } from "@/lib/tracking-sync";
 import { celebrateNextEpisodeSave, celebrationAnchor } from "@/lib/celebration";
 import { episodeCode, homeDashboard } from "@/lib/tracking";
-import { groupReleaseEvents, timeLabel } from "@/lib/upcoming-calendar";
+import { dateTimeLabel, groupReleaseEvents, pendingTrackingFrom, timeLabel } from "@/lib/upcoming-calendar";
+import { releasedSince } from "@/lib/upcoming-clock";
+import { createReleaseRefresh, trackingBehind } from "@/lib/release-refresh";
 import { useMovieDiscovery } from "@/hooks/use-movie-discovery";
 import { filterMovieReleases } from "@/lib/movie-calendar";
 import { useNow, useUpcomingSchedule } from "@/hooks/use-upcoming";
@@ -56,17 +58,32 @@ export default function WelcomePage() {
   const upcomingMovies = useMemo(() => filterMovieReleases(movieDiscovery.data?.releases || [], "all", now).slice(0, 3), [movieDiscovery.data, now]);
 
   const featuredId = useRef<string | null>(null);
+  // The tracking on screen and whether the latest read succeeded (release-boundary refresh).
+  const shownTracking = useRef<TrackingSummary[]>([]);
+  const trackingHealthy = useRef(true);
   const controller = useMemo(() => createHomeTracking({
     read: () => Promise.all([ShowService.getAllShows(), ShowService.getLibraryTracking(true)]),
     save: item => ShowService.setEpisodeWatched(item.showId, item.nextEpisode!.season, item.nextEpisode!.number, true),
-    publish: (library, progress) => { if (library) setShows(current => mergeShowRows(current, library)); setTracking(progress); setError(""); },
+    publish: (library, progress) => { shownTracking.current = progress; trackingHealthy.current = true; if (library) setShows(current => mergeShowRows(current, library)); setTracking(progress); setError(""); },
     pending: setBusy,
   }), []);
-  const load = useCallback(async () => {
-    try { await controller.load(); }
-    catch { setError("Could not load your tracking dashboard."); }
-    finally { setLoading(false); }
+  // When Home's tracking was last read: an episode released after it is not in "New episodes" yet.
+  const trackingReadAt = useRef(Date.now());
+  const trackingRead = useRef<Promise<boolean> | null>(null);
+  /** True when the read was shown. A failure keeps the tracking already on screen and shows the error banner. */
+  const load = useCallback(() => {
+    trackingReadAt.current = Date.now();
+    const read = (async () => {
+      try { return await controller.load(); }
+      catch { trackingHealthy.current = false; setError("Could not load your tracking dashboard."); return false; }
+      finally { setLoading(false); }
+    })();
+    trackingRead.current = read;
+    void read.then(() => { if (trackingRead.current === read) trackingRead.current = null; });
+    return read;
   }, [controller]);
+  // A release refresh joins a tracking read that is already in flight instead of starting a second one.
+  const readForRelease = useCallback(() => trackingRead.current ?? load(), [load]);
   useEffect(() => {
     void load();
     window.addEventListener("tracking-updated", load);
@@ -82,6 +99,17 @@ export default function WelcomePage() {
   const comingSoon = useMemo(() => allReleases.slice(0, 3), [allReleases]);
   // Same rule as Upcoming: one countdown, for the next verified release within 24 hours (display only).
   const countdown = useMemo(() => nextCountdown(allReleases, now), [allReleases, now]);
+  // The calendar clock wakes at each release instant; Home then re-reads tracking so the episode moves from Coming
+  // soon to New episodes without a reload, retrying a few times if the answer predates the release (release-refresh).
+  const releaseRefresh = useRef<ReturnType<typeof createReleaseRefresh> | null>(null);
+  useEffect(() => {
+    const refresh = createReleaseRefresh({ read: readForRelease, behind: () => trackingBehind(shownTracking.current, Date.now()), healthy: () => trackingHealthy.current });
+    releaseRefresh.current = refresh;
+    return () => { refresh.stop(); if (releaseRefresh.current === refresh) releaseRefresh.current = null; };
+  }, [readForRelease]);
+  useEffect(() => {
+    releaseRefresh.current?.request(releasedSince(upcoming.schedule?.releases || [], trackingReadAt.current, now) ? "release" : "recheck");
+  }, [upcoming.schedule, now, tracking]);
   const open = (showId: string, fixMatch = false) => { setEditMatch(fixMatch); setSelectedShow(showId); };
   const markNext = async (item: TrackingSummary, control?: Element | null) => {
     const episode = item.nextEpisode;
@@ -176,11 +204,11 @@ export default function WelcomePage() {
       {(upcoming.loading || comingSoon.length > 0) && !upcoming.error && <section aria-labelledby="soon-heading">
         <div className="dash-heading"><h2 id="soon-heading"><T>Coming soon</T></h2><Link to="/upcoming" className="dash-link"><T>Upcoming</T><ChevronRight className="size-3.5" /></Link></div>
         {upcoming.loading && !upcoming.schedule ? <div className="space-y-1.5" aria-busy="true">{[1, 2, 3].map(n => <Skeleton key={n} className="h-14 rounded-xl" />)}{upcoming.building && <p className="text-[11px] text-muted-foreground"><T>Preparing schedule…</T> {upcoming.building.done}/{upcoming.building.total}</p>}</div>
-          : <ul className="space-y-1.5">{comingSoon.map(event => <li key={event.key}><button type="button" onClick={() => open(event.showId)} className="dash-card dash-row flex min-h-14 w-full items-center gap-3 p-2 text-left">
+          : <ul className="space-y-1.5">{comingSoon.map(event => { const trackFrom = pendingTrackingFrom(event, now); return <li key={event.key}><button type="button" onClick={() => open(event.showId)} className="dash-card dash-row flex min-h-14 w-full items-center gap-3 p-2 text-left">
             <Poster url={event.posterURL} size="w92" className="h-[54px] w-9" />
-            <span className="min-w-0 flex-1"><span className="block truncate text-sm font-medium">{event.showName}</span><span className="block truncate text-xs text-muted-foreground">{localizedEpisodeLine(language, event)}</span></span>
+            <span className="min-w-0 flex-1"><span className="block truncate text-sm font-medium">{event.showName}</span><span className="block truncate text-xs text-muted-foreground">{localizedEpisodeLine(language, event)}</span>{trackFrom && <span className="mt-0.5 block text-[11px] text-muted-foreground">{phrase(language, "Available to track from")} <time dateTime={trackFrom} className="whitespace-nowrap">{dateTimeLabel(trackFrom, localeFor(language))}</time></span>}</span>
             <span className="shrink-0 text-right text-xs"><span className="block font-semibold text-primary">{localizedShortDay(language, event.day, now)}</span>{timeLabel(event.timestamp, localeFor(language)) && <span className="block text-[11px] text-muted-foreground">{timeLabel(event.timestamp, localeFor(language))}</span>}{countdown?.key === event.key && <ReleaseCountdown at={countdown.at} className="mt-1" />}</span>
-          </button></li>)}</ul>}
+          </button></li>; })}</ul>}
       </section>}
 
       {upcomingMovies.length > 0 && <section aria-labelledby="upcoming-movies-heading">

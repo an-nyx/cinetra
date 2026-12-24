@@ -51,6 +51,15 @@ export type ReleaseEvent = {
 };
 
 /**
+ * The event's `trackingFrom` while its air day is already over on the viewer's calendar but Cinetra has not released
+ * it yet (a listed past day); else null. Display only: availability itself is always the server's `releaseAt`.
+ */
+export function pendingTrackingFrom(event: Pick<ReleaseEvent, "day" | "trackingFrom">, now: Date): string | null {
+  const at = event.trackingFrom ? Date.parse(event.trackingFrom) : NaN;
+  return event.trackingFrom && event.day < dayKey(now) && at > now.getTime() ? event.trackingFrom : null;
+}
+
+/**
  * One event per show per local day: several new episodes of the same show released on the same day become one
  * card; episodes on other days stay on their own days. Entries are deduplicated by their stable TVMaze ID, and days
  * before the viewer's today are dropped once any conservative tracking delay has passed. Verified episodes drop
