@@ -104,7 +104,8 @@ const scheduled = (show: ReturnType<typeof libraryShow>, tvmaze: TVMazeShow, epi
   assert.deepEqual(result.needsReview.map(r => [r.showId, r.reason]), [['e', 'not_on_tvmaze']]);
   assert.ok(result.needsReview[0].detail.length > 10);
   assert.equal(result.stale, true, 'an unreachable TVMaze show marks the schedule as incomplete');
-  assert.deepEqual({ ...result.coverage, excludedEpisodes: undefined }, { evaluatedShows: 6, verifiedShows: 4, verifiedByExternalId: 4, verifiedByTitle: 0, viaScheduleOnlyTMDBMatch: 0, scheduledShows: 2, unresolvedShows: 1, unavailableShows: 1, staleShows: 0, excludedEpisodes: undefined });
+  assert.deepEqual({ ...result.coverage, excludedEpisodes: undefined }, { evaluatedShows: 6, verifiedShows: 4, verifiedByExternalId: 4, verifiedByTitle: 0, viaScheduleOnlyTMDBMatch: 0, scheduledShows: 2, unresolvedShows: 1, unavailableShows: 1, staleShows: 0, releaseTimingPendingShows: 0, excludedEpisodes: undefined });
+  assert.deepEqual([result.releaseTimingPending, result.releaseTimingPendingShows], [false, []], 'nothing pending: complete');
 }
 {
   // Two library entries resolving to the same TVMaze series: both go to review, neither contributes dates.
@@ -120,6 +121,20 @@ const scheduled = (show: ReturnType<typeof libraryShow>, tvmaze: TVMazeShow, epi
   assert.equal(result.coverage.staleShows, 1);
   const empty = assembleUpcoming([], 'now');
   assert.deepEqual([empty.releases.length, empty.returningTba.length, empty.needsReview.length, empty.stale], [0, 0, 0, false]);
+}
+
+{
+  // Release times still loading for a show (restart): the schedule says so and names the show; a stale TVMaze copy
+  // or a legitimately TMDB-only show is not "pending".
+  const result = assembleUpcoming([
+    scheduled(libraryShow('p', 'Pending', 'watching'), { id: 700, name: 'Pending', status: 'Running' }, [ep(1, 1, 1, '2026-12-01')], { releaseTimingPending: true }),
+    scheduled(libraryShow('q', 'Complete'), { id: 701, name: 'Complete', status: 'Running' }, [ep(2, 1, 1, '2026-12-02')]),
+    scheduled(libraryShow('r', 'Stale'), { id: 702, name: 'Stale', status: 'Running' }, [ep(3, 1, 1, '2026-12-03')], { stale: true }),
+  ], 'now');
+  assert.equal(result.releaseTimingPending, true);
+  assert.deepEqual(result.releaseTimingPendingShows, [{ showId: 'p', showName: 'Pending', posterURL: null, showStatus: 'watching' }]);
+  assert.equal(result.coverage.releaseTimingPendingShows, 1);
+  assert.equal(result.releases.length, 3, 'releases are unchanged by the flag');
 }
 
 console.log('upcoming schedule tests passed');

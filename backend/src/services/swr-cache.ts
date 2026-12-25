@@ -64,8 +64,11 @@ export class SWRCache<V> {
     entry.value = change(entry.value as V);
     return true;
   }
-  /** Mark as stale: the next get returns the current value at once and refreshes it in the background. */
-  expire(key: string) { const entry = this.entries.get(key); if (entry) entry.freshUntil = 0; }
+  /**
+   * Mark as stale: the next get returns the current value at once and refreshes it in the background. With
+   * `freshForMs`, the value stays fresh that much longer at most (never longer than it already would).
+   */
+  expire(key: string, freshForMs = 0) { const entry = this.entries.get(key); if (entry) entry.freshUntil = Math.min(entry.freshUntil, freshForMs > 0 ? this.now() + freshForMs : 0); }
   get size() { return [...this.entries.values()].filter(e => e.hasValue).length; }
 
   private trim() {
