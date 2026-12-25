@@ -2,6 +2,8 @@
 # the same image, pinned by tag and multi-arch digest. Only move to a release (and image push)
 # that is at least 14 days old, except for an approved security release; 24.24.0 is one
 # (see docs/dependency-security.md, "Node base image").
+# ALPINE_BRANCH must name the base image's Alpine release; the runtime stage fails the build if it doesn't.
+ARG ALPINE_BRANCH=v3.24
 FROM node:24.24.0-alpine3.24@sha256:0a86784c21bbebb1d901d01fcfb06659da580c0d7e81a712d93e4fa2fb3a89f0 AS node-pnpm
 
 # Pinned pnpm, kept on major 10: the unpinned get.pnpm.io script started installing pnpm 12,
@@ -41,6 +43,17 @@ RUN DATABASE_URL="postgresql://build:build@localhost:5432/build" pnpm prisma gen
 
 RUN pnpm build
 
+# Alpine's package indexes for that branch, used only as the cache key of the runtime stage's `apk upgrade` (they are
+# bind-mounted there, never copied into the image). Without them Docker reuses the cached upgrade layer as long as the
+# RUN line is unchanged, so fixes Alpine published later never reached the image (busybox stayed at r32 after r35 was
+# out). With them, that one step re-runs whenever Alpine publishes anything on the branch and stays cached otherwise;
+# the build stages are unaffected. The same applies to every BuildKit cache (GitHub Actions and Coolify). x86_64 is the
+# production and CI architecture; Alpine publishes all architectures together, so it is the signal for other builds too.
+FROM scratch AS alpine-security-index
+ARG ALPINE_BRANCH
+ADD https://dl-cdn.alpinelinux.org/alpine/${ALPINE_BRANCH}/main/x86_64/APKINDEX.tar.gz /main-APKINDEX.tar.gz
+ADD https://dl-cdn.alpinelinux.org/alpine/${ALPINE_BRANCH}/community/x86_64/APKINDEX.tar.gz /community-APKINDEX.tar.gz
+
 # Runtime image: same Node base, no package managers. npm, npx, pnpm and Yarn are only needed to
 # install and build, and they bundle their own copies of node-tar that Dependabot cannot see.
 # The app, Prisma's CLI and engines, and native modules all run with plain `node`.
@@ -48,8 +61,14 @@ RUN pnpm build
 FROM node:24.24.0-alpine3.24@sha256:0a86784c21bbebb1d901d01fcfb06659da580c0d7e81a712d93e4fa2fb3a89f0
 
 # `apk upgrade` applies the Alpine 3.24 security updates published since the base image was built
-# (stable-branch fixes only, same ABI), so OS fixes don't wait for a new Node image.
-RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
+# (stable-branch fixes only, same ABI), so OS fixes don't wait for a new Node image. The mounted indexes make it re-run
+# when Alpine publishes (see alpine-security-index); their checksums in the build log record the repository state used.
+ARG ALPINE_BRANCH
+RUN --mount=type=bind,from=alpine-security-index,target=/tmp/alpine-security-index \
+    case "$(cat /etc/alpine-release)" in "${ALPINE_BRANCH#v}".*) ;; \
+      *) echo "ALPINE_BRANCH=${ALPINE_BRANCH} does not match Alpine $(cat /etc/alpine-release)" >&2; exit 1 ;; esac \
+  && sha256sum /tmp/alpine-security-index/*.tar.gz \
+  && rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
       /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \
       /usr/local/bin/yarn /usr/local/bin/yarnpkg /opt/yarn-v* \
   && apk upgrade --no-cache \
