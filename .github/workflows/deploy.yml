@@ -143,6 +143,14 @@ jobs:
           bundled=$(find /usr/local /opt -path "*/node_modules/tar/package.json" 2>/dev/null)
           if [ -n "$bundled" ]; then echo "unexpected bundled node-tar: $bundled"; exit 1; fi
           echo "no package managers and no bundled node-tar in the runtime image"'
+        # Alpine security updates were really applied when the image was built (the dockerfile keys the upgrade step
+        # on Alpine's package indexes): no installed package may have a newer build on the branch. A failure right
+        # after Alpine publishes means the build raced the publication; re-running the job resolves it.
+        docker exec cinetra-ci sh -c '
+          apk list --installed 2>/dev/null | grep -E "^(busybox|busybox-binsh|ssl_client|libssl3|libcrypto3|zlib)-[0-9]"
+          pending=$(apk upgrade --simulate --no-cache 2>&1 | grep -E "Upgrading|Replacing" || true)
+          if [ -n "$pending" ]; then echo "Alpine updates missing from the runtime image:"; echo "$pending"; exit 1; fi
+          echo "no pending Alpine updates in the runtime image"'
         # tini forwards SIGTERM, so a stop must not wait for the SIGKILL timeout.
         start=$(date +%s)
         docker stop -t 20 cinetra-ci >/dev/null

@@ -173,6 +173,16 @@ updates published since the Node image was built (stable-branch fixes with the s
 whether anything is left. When Alpine fixes a package, the next build picks the fix up without waiting for a new Node
 image.
 
+Docker caches that step like any other: as long as its `RUN` line is unchanged, BuildKit reuses the old layer, in
+GitHub Actions (`type=gha` cache) and on the Coolify host alike. Until December 2026 this kept busybox at r32 for
+weeks after Alpine published r35 (6 HIGH Trivy findings). The `alpine-security-index` stage therefore downloads
+Alpine's `APKINDEX.tar.gz` for `main` and `community` and bind-mounts them into the upgrade step, so the step's cache
+key follows the repository: it re-runs whenever Alpine publishes on the branch and stays cached otherwise. Nothing
+from the indexes is copied into the image, the build stages keep their cache, and the build log records the indexes'
+SHA-256, i.e. the repository state that was applied. `ALPINE_BRANCH` (top of the dockerfile) must match the base
+image's Alpine release; the build fails if it doesn't, so update it together with the Node image. CI's image check
+fails if any package in the runtime image still has a newer build on the branch.
+
 **December 2026 migration (Node 25.1.0 / Alpine 3.22 → Node 24.24.0 / Alpine 3.24).** Trivy went from 131 findings
 (2 CRITICAL, 29 HIGH) to **0**, with no secrets found. Without `apk upgrade`, busybox and OpenSSL would leave 7 HIGH
 findings. The image grew from 151.5 MB to 160.3 MB: Node 24's binary is about 5 MB larger, and the upgraded OS
