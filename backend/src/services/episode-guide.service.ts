@@ -68,12 +68,50 @@ export async function catalogFor(show: { name: string; tmdbId: number | null; ov
     const overrides = releaseOverridesFor(tmdbId);
     if (ready) return withReleaseTimes(catalog, ...ready, overrides);
     // TVMaze is slow (cold caches after a restart, rate limit): pages never wait on it and nothing is released early.
-    // Once it answers, the cached catalog is marked stale so the next read re-times it in the background.
-    if (!fresh) void timing.then(([schedule]) => { if (schedule) catalogCache.expire(`tmdb:${tmdbId}`); });
-    return withReleaseTimes(catalog, null, null, 'TVMaze timing pending', overrides);
+    const pending = withReleaseTimes(catalog, null, null, RELEASE_TIMING_PENDING, overrides);
+    if (!fresh) {
+      pendingTimingBase.set(pending, catalog);
+      void timing.then(result => setTimeout(() => settleCatalogTiming(tmdbId, catalog, result), 0));
+    }
+    return pending;
   };
   return fresh ? loadCatalog() : catalogCache.get(`tmdb:${tmdbId}`, loadCatalog);
 }
+
+/**
+ * Release timing of a page-load catalog whose TVMaze answer missed the deadline. Upcoming and Home must not treat it
+ * as final: it settles (re-timed, or final TMDB-only) once TVMaze answers. See settleCatalogTiming.
+ */
+export const RELEASE_TIMING_PENDING = 'TVMaze timing pending';
+export const releaseTimingPending = (catalog: Catalog | null | undefined) => catalog?.releaseTiming?.reason === RELEASE_TIMING_PENDING;
+/** Each pending catalog -> the TMDB catalog it was built from, so only that exact catalog is ever re-timed. */
+const pendingTimingBase = new WeakMap<Catalog, Catalog>();
+const timingSettledListeners = new Set<() => void>();
+/** Called whenever a catalog's release timing becomes final (Upcoming recovery listens). */
+const notifyTimingSettled = () => { for (const listener of timingSettledListeners) listener(); };
+
+/**
+ * TVMaze answered after a page load's deadline: re-time the cached catalog in place from the TMDB data already loaded
+ * (no second TMDB load), or record the final TMDB-only reason when TVMaze has no verified schedule. Only the catalog
+ * that this load cached is changed: a newer catalog, or a reload in flight (which times itself), is never overwritten.
+ * Deferred by the caller to a macrotask so the cache has stored the pending catalog first.
+ */
+function settleCatalogTiming(tmdbId: number, base: Catalog, result: [ReleaseSchedule | null, number | null, string], attempt = 0) {
+  const [schedule, tvmazeId, reason] = result;
+  const key = `tmdb:${tmdbId}`;
+  const ours = (value: Catalog | undefined) => !!value && pendingTimingBase.get(value) === base;
+  if (catalogCache.update(key, current => ours(current) ? withReleaseTimes(base, schedule, tvmazeId, reason, releaseOverridesFor(tmdbId)) : current)) {
+    if (!ours(catalogCache.peek(key))) notifyTimingSettled();
+    return;
+  }
+  if (!ours(catalogCache.peek(key))) return; // replaced, removed, or a reload will replace it
+  // A reload is in flight: it times itself when it succeeds. If it fails, the cache keeps our pending copy (for the
+  // catalog's retry window), so check again shortly and re-time it then; only as a last resort mark it stale.
+  if (attempt < SETTLE_RECHECKS) setTimeout(() => settleCatalogTiming(tmdbId, base, result, attempt + 1), SETTLE_RECHECK_MS).unref?.();
+  else catalogCache.expire(key);
+}
+const SETTLE_RECHECKS = 3;
+const SETTLE_RECHECK_MS = 2_000;
 
 /**
  * The verified TVMaze schedule used to time episode releases, or null with the reason TMDB dates alone decide.
@@ -249,9 +287,14 @@ async function upcomingOutcome(show: UpcomingShowRow, linkedTmdbIds: ReadonlySet
     // fallback), so it is never missing from both Upcoming and Home. Counts keep the usual cutoff.
     const now = new Date().toISOString();
     const recent = selectScheduledEpisodes(schedule.episodes, addDays(cutoff, -2)).episodes;
-    const timed = (await withCatalogReleaseTimes({ name: show.name, tmdbId, overview: show.overview }, recent))
-      .filter(e => e.airDate >= cutoff || (!!e.releaseAt && e.releaseAt > now));
-    return { kind: 'scheduled', show: library, tvmaze: schedule.show, method: identity.method, tmdbBasis, episodes: timed, excluded, stale: schedule.stale };
+    const { episodes: timed, timingPending } = await withCatalogReleaseTimes({ name: show.name, tmdbId, overview: show.overview }, recent);
+    return {
+      kind: 'scheduled', show: library, tvmaze: schedule.show, method: identity.method, tmdbBasis, excluded, stale: schedule.stale,
+      // While its timing is pending, a show keeps its recent past-dated episodes (without release times) so clients
+      // can complete them from their last complete schedule when the episode and date still match; pages drop
+      // past-dated entries without a release time, as before.
+      episodes: timingPending ? timed : timed.filter(e => e.airDate >= cutoff || (!!e.releaseAt && e.releaseAt > now)), releaseTimingPending: timingPending,
+    };
   } catch { return { kind: 'unavailable', show: library, provider: 'TVMaze' }; }
 }
 
@@ -261,17 +304,32 @@ const UPCOMING_CATALOG_WAIT_MS = 3000;
  * Pair TVMaze's scheduled episodes with Cinetra's effective release instants (the cached TMDB catalog), so Upcoming
  * shows the same availability as Home and the Watch Room. Only when TVMaze's numbering is verified against TMDB for
  * this series; otherwise, or when the catalog is unavailable, releases keep their TVMaze date alone (as before).
+ *
+ * `timingPending` is true only while the answer is not final yet: the catalog was still loading at the deadline, or it
+ * carries RELEASE_TIMING_PENDING (TVMaze missed the catalog's own deadline). A legitimately TMDB-only catalog
+ * (unverified numbering or identity) and a failed TMDB load are final, as before.
  */
 async function withCatalogReleaseTimes<E extends { season: number; number: number }>(show: { name: string; tmdbId: number; overview: string | null }, episodes: E[]) {
-  const none = () => episodes.map(e => ({ ...e, releaseAt: null, releaseSource: null }));
-  if (!episodes.length) return none();
+  const none = (timingPending: boolean) => ({ episodes: episodes.map(e => ({ ...e, releaseAt: null, releaseSource: null })), timingPending });
+  if (!episodes.length) return none(false);
   let timer: NodeJS.Timeout | undefined;
-  const catalog = await Promise.race([catalogFor(show).catch(() => null), new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), UPCOMING_CATALOG_WAIT_MS); })]).finally(() => clearTimeout(timer));
-  if (!catalog || catalog.releaseTiming?.source !== 'tvmaze') return none();
-  return episodes.map(e => {
-    const match = catalog.episodes.find(c => c.season === e.season && c.number === e.number);
-    return { ...e, releaseAt: match?.releaseAt ?? null, releaseSource: match?.releaseSource ?? null };
-  });
+  let timedOut = false;
+  const loading = catalogFor(show).catch(() => null);
+  const catalog = await Promise.race([loading, new Promise<null>(resolve => { timer = setTimeout(() => { timedOut = true; resolve(null); }, UPCOMING_CATALOG_WAIT_MS); })]).finally(() => clearTimeout(timer));
+  if (!catalog) {
+    // Still loading at the deadline: Upcoming recovers as soon as it has loaded with final timing.
+    if (timedOut) void loading.then(loaded => { if (loaded && !releaseTimingPending(loaded)) notifyTimingSettled(); });
+    return none(timedOut);
+  }
+  if (releaseTimingPending(catalog)) return none(true);
+  if (catalog.releaseTiming?.source !== 'tvmaze') return none(false);
+  return {
+    timingPending: false,
+    episodes: episodes.map(e => {
+      const match = catalog.episodes.find(c => c.season === e.season && c.number === e.number);
+      return { ...e, releaseAt: match?.releaseAt ?? null, releaseSource: match?.releaseSource ?? null };
+    }),
+  };
 }
 
 async function buildUpcomingReleases(userId: string, progress: { done: number; total: number }, force: boolean) {
@@ -288,18 +346,84 @@ async function buildUpcomingReleases(userId: string, progress: { done: number; t
 
 const buildProgress = new Map<string, { done: number; total: number }>();
 const lastForcedRefresh = new Map<string, number>();
-function upcomingFor(userId: string, force = false) {
-  const load = () => {
+function upcomingLoader(userId: string, force: boolean) {
+  return () => {
     const progress = { done: 0, total: 0 };
     buildProgress.set(userId, progress);
     return buildUpcomingReleases(userId, progress, force).then(result => {
       const previous = upcomingCache.peek(userId);
-      // Provider outages must not replace a usable last-good schedule with a partial one.
-      return previous && result.coverage.unavailableShows > 0 ? { ...previous, stale: true } : result;
+      // Provider outages must not replace a usable last-good schedule with a partial one. An incomplete previous
+      // schedule (release timing still pending) is not last-good: the new build replaces it.
+      const value = previous && !previous.releaseTimingPending && result.coverage.unavailableShows > 0 ? { ...previous, stale: true } : result;
+      setTimeout(() => afterUpcomingBuild(userId, value), 0); // once the cache holds this value
+      return value;
     });
   };
+}
+function upcomingFor(userId: string, force = false) {
+  const load = upcomingLoader(userId, force);
   return force ? upcomingCache.refresh(userId, load) : upcomingCache.get(userId, load);
 }
+
+/**
+ * Recovery of a schedule built while some release timing was still pending (the first minutes after a restart, while
+ * TVMaze's rate limit works through the library). Such a schedule is never cached as fresh, so the next request
+ * rebuilds it, and a bounded background recovery rebuilds it without waiting for a request: shortly after a catalog's
+ * timing settles, at most once every `minGapMs`, at most `maxAttempts` times and within `windowMs` of the first
+ * pending build. Rebuilds read only cached TVMaze schedules and catalogs (and join loads already in flight), so they add
+ * no provider requests. Page requests rebuild it at most once every `minGapMs` (it stays fresh that long).
+ * A build that also has provider failures (`unavailable`/`stale`) keeps the normal freshness and gets no background
+ * recovery: rebuilding it on every poll would repeat the failing provider requests (uncached failures) and starve the
+ * rate-limited TVMaze queue the pending timing waits for. It stays flagged and refreshes as before.
+ * Background attempts: `settleDelayMs` after a catalog's timing settles, otherwise every `fallbackMs`; never more often
+ * than `minGapMs`, at most `maxAttempts` times and within `windowMs` of the first pending build. A recovery episode ends
+ * with a complete build or a library change; after it is exhausted, requests still rebuild on demand and a new episode
+ * can start after `cooldownMs`.
+ */
+export const UPCOMING_RECOVERY = { minGapMs: 5_000, settleDelayMs: 1_000, fallbackMs: 30_000, maxAttempts: 20, windowMs: 10 * 60_000, cooldownMs: 30 * 60_000 };
+type Recovery = { timer?: NodeJS.Timeout; dueAt: number; attempts: number; startedAt: number; lastAttemptAt: number };
+const recoveries = new Map<string, Recovery>();
+
+function afterUpcomingBuild(userId: string, value: UpcomingResponse) {
+  if (upcomingCache.peek(userId) !== value) return; // replaced or invalidated meanwhile
+  if (!value.releaseTimingPending) { stopUpcomingRecovery(userId); return; }
+  if (value.stale || value.coverage.unavailableShows > 0) return;
+  upcomingCache.expire(userId, UPCOMING_RECOVERY.minGapMs);
+  scheduleUpcomingRecovery(userId, UPCOMING_RECOVERY.fallbackMs);
+}
+
+function scheduleUpcomingRecovery(userId: string, delayMs: number) {
+  const now = Date.now();
+  let recovery = recoveries.get(userId);
+  if (recovery && recovery.attempts >= UPCOMING_RECOVERY.maxAttempts && now - recovery.lastAttemptAt >= UPCOMING_RECOVERY.cooldownMs) recovery = undefined;
+  if (!recovery) { recovery = { attempts: 0, startedAt: now, lastAttemptAt: 0, dueAt: Infinity }; recoveries.set(userId, recovery); }
+  if (recovery.attempts >= UPCOMING_RECOVERY.maxAttempts || now - recovery.startedAt >= UPCOMING_RECOVERY.windowMs) {
+    clearTimeout(recovery.timer); recovery.timer = undefined; recovery.attempts = UPCOMING_RECOVERY.maxAttempts; return;
+  }
+  const dueAt = Math.max(now + delayMs, recovery.lastAttemptAt + UPCOMING_RECOVERY.minGapMs);
+  if (recovery.timer && recovery.dueAt <= dueAt) return; // an earlier attempt is already scheduled
+  clearTimeout(recovery.timer);
+  const current = recovery;
+  current.dueAt = dueAt;
+  current.timer = setTimeout(() => {
+    current.timer = undefined; current.dueAt = Infinity;
+    if (recoveries.get(userId) !== current) return;
+    current.attempts++; current.lastAttemptAt = Date.now();
+    void upcomingCache.refresh(userId, upcomingLoader(userId, false)).catch(() => { /* the next attempt or request retries */ });
+  }, Math.max(0, dueAt - now));
+  current.timer.unref?.();
+}
+
+function stopUpcomingRecovery(userId: string) {
+  clearTimeout(recoveries.get(userId)?.timer);
+  recoveries.delete(userId);
+}
+
+// A catalog's timing became final: bring the next attempt of every running recovery forward (still rate-limited).
+timingSettledListeners.add(() => { for (const userId of recoveries.keys()) scheduleUpcomingRecovery(userId, UPCOMING_RECOVERY.settleDelayMs); });
+
+/** Tests only: recovery state per user. */
+export const upcomingRecoveryStateForTests = (userId: string) => { const r = recoveries.get(userId); return r ? { attempts: r.attempts, scheduled: !!r.timer } : null; };
 
 /** How long a request waits for a first (cold) build before answering "building" with progress. */
 const BUILD_WAIT_MS = 250;
@@ -326,6 +450,7 @@ export function invalidateCatalog(tmdbId: number) { catalogCache.delete(`tmdb:${
 
 /** The library changed (show added, removed or re-linked): the next request gets the current list and rebuilds it. */
 export function invalidateUpcoming(userId: string) {
+  stopUpcomingRecovery(userId);
   upcomingCache.delete(userId);
 }
 
@@ -361,7 +486,9 @@ export async function warmCaches() {
   warmup = { state: 'running', startedAt: new Date().toISOString() };
   try {
     const linked = await prisma.show.findMany({ where: { tmdbId: { not: null } }, select: { name: true, tmdbId: true, overview: true }, distinct: ['tmdbId'] });
-    // Upcoming no longer reads TMDB catalogs, so both warm in parallel (TVMaze is rate-limited on its own).
+    // Upcoming reads these catalogs for release times (withCatalogReleaseTimes). Both warm in parallel anyway, so the
+    // schedule is not held back by TMDB: shows whose catalog timing is still pending are flagged, and the schedule
+    // completes through the bounded recovery in upcomingLoader as their timing settles (TVMaze is rate-limited).
     const catalogs = mapLimit(linked, 6, show => catalogFor(show).catch(() => null));
     const users = await prisma.show.findMany({ select: { userId: true }, distinct: ['userId'] });
     for (const { userId } of users) await upcomingFor(userId).catch(() => null);

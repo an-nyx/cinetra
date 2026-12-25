@@ -73,7 +73,14 @@ export interface UpcomingSchedule {
   status: 'ready'; source: 'TVMaze'; generatedAt: string; stale: boolean; refreshing?: boolean; progress?: { done: number; total: number };
   releases: UpcomingRelease[]; returningTba: ReturningTba[]; needsReview: ScheduleReview[];
   unavailable: { showId: string; showName: string; provider: 'TMDB' | 'TVMaze' }[];
-  coverage: { evaluatedShows: number; verifiedShows: number; verifiedByExternalId: number; verifiedByTitle: number; viaScheduleOnlyTMDBMatch: number; scheduledShows: number; unresolvedShows: number; unavailableShows: number; staleShows: number; excludedEpisodes: { specials: number; past: number; undated: number; duplicates: number; repeats: number } };
+  coverage: { evaluatedShows: number; verifiedShows: number; verifiedByExternalId: number; verifiedByTitle: number; viaScheduleOnlyTMDBMatch: number; scheduledShows: number; unresolvedShows: number; unavailableShows: number; staleShows: number; releaseTimingPendingShows?: number; excludedEpisodes: { specials: number; past: number; undated: number; duplicates: number; repeats: number } };
+  /**
+   * Incomplete schedule: the release times of these library shows were still loading on the server (the first minutes
+   * after a restart). Never saved; the page keeps polling and may show these shows from its last complete schedule.
+   * Absent on older servers (treated as complete).
+   */
+  releaseTimingPending?: boolean;
+  releaseTimingPendingShows?: { showId: string; showName: string; posterURL: string | null; showStatus: string | null }[];
 }
 /** A first (cold) build can take a while; the server then answers with progress instead of waiting. */
 export type UpcomingResponse = UpcomingSchedule | { status: 'building'; progress: { done: number; total: number } };

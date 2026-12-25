@@ -19,7 +19,9 @@ export type UpcomingRelease = ScheduledEpisode & ReleaseInfo & {
   channel: string | null; streaming: boolean; scheduleSource: 'TVMaze';
 };
 export type ShowOutcome =
-  | { kind: 'scheduled'; show: LibraryShow; tvmaze: Pick<TVMazeShow, 'id' | 'name' | 'status' | 'network' | 'webChannel'>; method: IdentityMethod; tmdbBasis: 'linked' | 'schedule_match'; episodes: (ScheduledEpisode & Partial<ReleaseInfo>)[]; excluded: EpisodeExclusions; stale: boolean }
+  | { kind: 'scheduled'; show: LibraryShow; tvmaze: Pick<TVMazeShow, 'id' | 'name' | 'status' | 'network' | 'webChannel'>; method: IdentityMethod; tmdbBasis: 'linked' | 'schedule_match'; episodes: (ScheduledEpisode & Partial<ReleaseInfo>)[]; excluded: EpisodeExclusions; stale: boolean;
+      /** Cinetra's release times for this show were not final yet (catalog still loading or TVMaze timing pending). */
+      releaseTimingPending?: boolean }
   | { kind: 'review'; show: LibraryShow; reason: IdentityFailure }
   | { kind: 'unavailable'; show: LibraryShow; provider: 'TMDB' | 'TVMaze' };
 
@@ -57,8 +59,15 @@ export function assembleUpcoming(input: ShowOutcome[], generatedAt: string) {
   const review = outcomes.filter((o): o is Extract<ShowOutcome, { kind: 'review' }> => o.kind === 'review');
   const unavailable = outcomes.filter((o): o is Extract<ShowOutcome, { kind: 'unavailable' }> => o.kind === 'unavailable');
   const staleShows = scheduled.filter(o => o.stale).length;
+  const timingPending = scheduled.filter(o => o.releaseTimingPending);
   return {
     status: 'ready' as const, source: 'TVMaze' as const, generatedAt, stale: staleShows > 0 || unavailable.some(o => o.provider === 'TVMaze'),
+    /**
+     * Incomplete: some shows' release times were still loading (startup). Never cached as fresh, recovered in the
+     * background, and not saved by clients, which may show those shows from their last complete schedule instead.
+     */
+    releaseTimingPending: timingPending.length > 0,
+    releaseTimingPendingShows: timingPending.map(o => ({ showId: o.show.id, showName: o.show.name, posterURL: o.show.posterURL, showStatus: o.show.status })),
     releases: [...releases.values()].sort((a, b) => byRelease(a, b) || a.showName.localeCompare(b.showName) || a.season - b.season || a.number - b.number),
     returningTba: returningTba.sort((a, b) => a.showName.localeCompare(b.showName)),
     needsReview: review.map(o => ({ showId: o.show.id, showName: o.show.name, posterURL: o.show.posterURL, reason: o.reason, detail: IDENTITY_FAILURE_TEXT[o.reason] }))
@@ -70,7 +79,7 @@ export function assembleUpcoming(input: ShowOutcome[], generatedAt: string) {
       verifiedByTitle: scheduled.filter(o => o.method === 'title_corroborated').length,
       viaScheduleOnlyTMDBMatch: scheduled.filter(o => o.tmdbBasis === 'schedule_match').length,
       scheduledShows: new Set([...releases.values()].map(r => r.showId)).size,
-      unresolvedShows: review.length, unavailableShows: unavailable.length, staleShows, excludedEpisodes: excluded,
+      unresolvedShows: review.length, unavailableShows: unavailable.length, staleShows, releaseTimingPendingShows: timingPending.length, excludedEpisodes: excluded,
     },
   };
 }
